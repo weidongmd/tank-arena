@@ -167,7 +167,8 @@ tests/multi_engine_test.js  引擎 2–8 车自检（点位池随机分配且不
 tests/tactician_sim.js      「战术家」AI 对内置示例 × 4 图 × 先后手的回归
 tests/e2e.py          Playwright 浏览器端到端测试（在线版：顶栏布局、TOP7+第 8 席、回放弹窗、热身测试、天梯全流程、编译失败出局、2 车兼容、响应式）
 tests/server_test.py  服务端接口测试（含 ELO 零和、权限、路径穿越防护）
-tests/e2e_remote.py   云端联机模式端到端测试
+tests/e2e_remote.py   共享模式端到端（两访客数据共享与「我的」隔离 / TOP7+我的 AI 赛制）
+tests/live_shared_check.py  线上验证（GitHub Pages → 共享后端：模式切换 / 8 行榜单 / 跨域写路径）
 tests/smoke.py        快速截图脚本
 tests/shots/          测试过程截图（不纳入 Git）
 data/                 服务端数据目录（运行 server.js 后生成 state.json，不纳入 Git）
@@ -188,6 +189,7 @@ python tests/e2e.py                                 # 在线版端到端（自�
 PORT=8793 ADMIN_TOKEN=test-admin node server.js     # 另开一个终端（共享后端测试）
 python tests/server_test.py http://127.0.0.1:8793   # 服务端接口测试（含 CORS 冒烟）
 python tests/e2e_remote.py http://127.0.0.1:8793    # 共享模式端到端（两访客隔离、TOP7+我的 AI、ELO 写回）
+python tests/live_shared_check.py                    # 线上验证：GitHub Pages 已连上共享后端（只读+无副作用探测）
 ```
 
 ---
