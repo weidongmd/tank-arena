@@ -39,7 +39,12 @@ st, data, _ = req('GET', '/api/state')
 check('GET /api/state 200', st == 200 and isinstance(data, dict), st)
 bots = data.get('bots', [])
 check('内置示例已播种（≥5）', len(bots) >= 5, [b['id'] for b in bots])
-check('每个 bot 字段完整', all(k in bots[0] for k in ('id', 'name', 'author', 'code', 'elo', 'wins', 'losses', 'draws')))
+check('每个 bot 字段完整', all(k in bots[0] for k in ('id', 'name', 'author', 'code', 'elo', 'wins', 'losses', 'draws', 'soloScore', 'meleeScore')))
+seeds = [b for b in bots if b.get('builtin')]
+check('内置种子带基准单人赛 / 混战得分（0–100）',
+      len(seeds) == 7 and all(isinstance(b.get('soloScore'), (int, float)) and isinstance(b.get('meleeScore'), (int, float)) and
+                              0 <= b['soloScore'] <= 100 and 0 <= b['meleeScore'] <= 100 for b in seeds),
+      [(b['name'], b.get('soloScore'), b.get('meleeScore')) for b in seeds])
 
 # 2. 提交新 AI
 code = 'function think(state, memory) {\n  return { move: 1, turn: 0, fire: state.tick % 30 === 0 };\n}'
@@ -82,6 +87,29 @@ mid = {b['id']: b['elo'] for b in data['bots']}
 check('平局结算（双方均得 0.5 分）', st == 200 and abs(mid[bid] + mid['sample-rush'] - after[bid][0] - after['sample-rush'][0]) < 0.01)
 st, data, _ = req('POST', '/api/matches', {'a': bid, 'b': 'no-such-bot', 'scoreA': 1})
 check('不存在的对手 404', st == 404, st)
+
+# 6b. 天梯得分上报（单人赛 + 混战，各 0–100）
+st, data, _ = req('POST', '/api/ladder', {'updates': [
+    {'id': 'sample-juke', 'solo': 87.5, 'melee': 64},
+    {'id': bid, 'solo': 50, 'melee': 40}
+]})
+after2 = {b['id']: b for b in (data.get('bots') or [])}
+check('POST /api/ladder 200 并写回 2 个 AI 的得分',
+      st == 200 and after2['sample-juke']['soloScore'] == 87.5 and after2['sample-juke']['meleeScore'] == 64 and
+      after2[bid]['soloScore'] == 50 and after2[bid]['meleeScore'] == 40, st)
+persist = {b['id']: b for b in req('GET', '/api/state')[1]['bots']}
+check('天梯得分已持久化（GET /api/state 一致）', persist['sample-juke']['soloScore'] == 87.5 and persist[bid]['meleeScore'] == 40)
+st, data, _ = req('POST', '/api/bots', {'name': '空白新兵', 'author': 'tester', 'code': code})
+newbie = {b['id']: b for b in data['bots']}[data['bot']['id']]
+check('新上传 AI 的 soloScore / meleeScore 初始为 null', newbie.get('soloScore') is None and newbie.get('meleeScore') is None, newbie.get('soloScore'))
+st, data, _ = req('POST', '/api/ladder', {'updates': [{'id': 'sample-juke', 'solo': 999, 'melee': 12.34}, {'id': 'nope', 'solo': 1, 'melee': 1}]})
+juke = {b['id']: b for b in data['bots']}['sample-juke']
+check('solo>100 钳到 100、melee 保留一位小数、未知 id 忽略', st == 200 and juke['soloScore'] == 100 and juke['meleeScore'] == 12.3, juke)
+st, data, _ = req('POST', '/api/ladder', {'updates': [{'id': 'sample-juke', 'solo': 80, 'melee': -5}]})
+check('负分 / 缺项被跳过，无有效成绩返回 400', st == 400, st)
+st, data, _ = req('POST', '/api/ladder', {'updates': []})
+check('空 updates 返回 400', st == 400, st)
+check('无效上报未改动原得分', {b['id']: b for b in req('GET', '/api/state')[1]['bots']}['sample-juke']['soloScore'] == 100)
 
 # 7. 删除：无令牌 403，有令牌 200
 st, _, _ = req('DELETE', '/api/bots/' + bid)

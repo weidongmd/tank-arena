@@ -10,9 +10,10 @@
  *
  * 提供：
  *   - 静态站点（index.html / css / js）
- *   - GET  /api/state          代码库 + ELO
+ *   - GET  /api/state          代码库 + ELO + 天梯得分
  *   - POST /api/bots           提交 / 更新 AI：{ id?, name, author, code }
- *   - POST /api/matches        上报对局并结算 ELO：{ a, b, scoreA }
+ *   - POST /api/matches        上报 1v1 对局并结算 ELO：{ a, b, scoreA }
+ *   - POST /api/ladder         上报一场天梯赛（单人赛得分 + 混战得分，0–100）：{ updates: [{ id, solo, melee }] }
  *   - DEL  /api/bots/:id       管理员删除（需要 X-Admin-Token）
  * 数据保存在 data/state.json；前端检测到 /api/state 可用会自动切换到「云端联机」模式。
  * 已开启 CORS：GitHub Pages 等纯静态前端可跨域调用本服务的 /api/*。
@@ -66,6 +67,10 @@ let data = { bots: [], updatedAt: 0 };
 
 /* ---------------------------- 数据读写 ---------------------------- */
 
+function scoreNum(v) {
+  return (typeof v === 'number' && isFinite(v) && v >= 0) ? Math.round(Math.min(100, v) * 10) / 10 : null;
+}
+
 function seedBots() {
   return SampleBots.map(function (b) {
     var rec = b.record || {};
@@ -74,6 +79,7 @@ function seedBots() {
       builtin: true,
       elo: Number(b.elo) || INIT_ELO,
       wins: Number(rec.w) || 0, draws: Number(rec.d) || 0, losses: Number(rec.l) || 0,
+      soloScore: scoreNum(b.soloScore), meleeScore: scoreNum(b.meleeScore),
       createdAt: 0
     };
   });
@@ -95,6 +101,11 @@ function loadData() {
     // 内置 AI 的代码/名字随版本升级（保留服务器上已累计的 ELO 与战绩）
     if (cur.code !== b.code || cur.name !== b.name || cur.tag !== b.tag || cur.author !== b.author || !cur.builtin) {
       cur.name = b.name; cur.tag = b.tag; cur.author = b.author; cur.code = b.code; cur.builtin = true;
+      changed = true;
+    }
+    // 老数据迁移：种子上还没有天梯得分字段（从未打过新赛制）→ 写入基准得分
+    if (scoreNum(cur.soloScore) === null && scoreNum(cur.meleeScore) === null && scoreNum(b.soloScore) !== null) {
+      cur.soloScore = b.soloScore; cur.meleeScore = b.meleeScore;
       changed = true;
     }
   });
@@ -191,7 +202,7 @@ async function handleApi(req, res, url) {
       if (data.bots.length >= MAX_BOTS) return fail(res, 409, '代码库已满（' + MAX_BOTS + ' 个），请联系管理员清理');
       bot = {
         id: newId(), name: name, author: author, tag: '', code: code, builtin: false,
-        elo: INIT_ELO, wins: 0, losses: 0, draws: 0, createdAt: Date.now()
+        elo: INIT_ELO, wins: 0, losses: 0, draws: 0, soloScore: null, meleeScore: null, createdAt: Date.now()
       };
       data.bots.push(bot);
     }
@@ -228,6 +239,24 @@ async function handleApi(req, res, url) {
     else { a.draws++; b.draws++; }
     saveData();
     return sendJson(res, 200, { bots: data.bots });
+  }
+
+  if (p === 'ladder' && method === 'POST') {
+    const body = await readBody(req);
+    const list = Array.isArray(body.updates) ? body.updates.slice(0, 32) : [];
+    const updated = [];
+    list.forEach(function (u) {
+      if (!u || typeof u.id !== 'string') return;
+      const bot = data.bots.find(function (b) { return b.id === u.id; });
+      const solo = scoreNum(u.solo), melee = scoreNum(u.melee);
+      if (!bot || solo === null || melee === null) return;
+      bot.soloScore = solo;
+      bot.meleeScore = melee;
+      updated.push({ id: bot.id, solo: solo, melee: melee });
+    });
+    if (!updated.length) return fail(res, 400, '没有有效的天梯成绩（需要 updates: [{ id, solo, melee }]）');
+    saveData();
+    return sendJson(res, 200, { bots: data.bots, updated: updated });
   }
 
   return fail(res, 404, '接口不存在');

@@ -418,18 +418,21 @@
     try { tactician = require('./tactician.js'); } catch (e) { tactician = null; }
   }
 
-  // 在线版上线时的初始天梯（前 7 名种子选手）：ELO / 战绩来自 7 个种子 AI 四图主客双循环基准赛
-  // （每对 4 图 × 主客 2 场 = 8 场，共 168 场，固定 seed，按 id 配对与数组顺序无关，
-  //  node tests/league_sim.js 可逐位复现）；前端每天梯赛后会继续按 ELO（K=32）动态更新。
-  // 数组按基准 ELO 降序排列。
+  // 在线版上线时的初始天梯（前 7 名种子选手）：基准值由 node tests/ladder_baseline.js 逐位复现。
+  //   elo / record  —— 7 个种子 4 图 × 主客双循环 1v1 基准赛（168 场，每人 48 场，tests/league_sim.js）
+  //   soloScore     —— 单人赛基准得分（0–100）= (胜 + 0.5 平) / 48 × 100
+  //   meleeScore    —— 混战基准得分（0–100）：全部 C(7,5)=21 种 5 车组合各打 1 场固定 seed 混战，
+  //                    名次分 5/4/3/2/1，每人 15 场，得分 / 25 × 100
+  //  总分 total = (soloScore + meleeScore) / 2，天梯按总分排序（并列时看 ELO）。
+  // 数组按基准总分降序排列。
   var bots = [
-    { id: 'tac-v2', name: '战术家·智谋', author: '系统 AI', tag: '全能旗舰', builtin: true, code: tactician, elo: 1399.5, record: { w: 37, d: 0, l: 11 } },
-    { id: 'sample-sniper', name: '狙击手·预判', author: '系统 AI', tag: '中远点射', builtin: true, code: sniper, elo: 1305.1, record: { w: 29, d: 2, l: 17 } },
-    { id: 'sample-hunter', name: '猎手·截击', author: '系统 AI', tag: '预判拦截', builtin: true, code: hunter, elo: 1258.2, record: { w: 27, d: 2, l: 19 } },
-    { id: 'sample-sentinel', name: '铁壁·哨兵', author: '系统 AI', tag: '推进站桩', builtin: true, code: sentinel, elo: 1230.7, record: { w: 23, d: 6, l: 19 } },
-    { id: 'sample-ghost', name: '幽灵·绕后', author: '系统 AI', tag: '侧翼偷袭', builtin: true, code: ghost, elo: 1189.7, record: { w: 27, d: 1, l: 20 } },
-    { id: 'sample-rush', name: '莽夫·冲锋', author: '系统 AI', tag: '贴脸强攻', builtin: true, code: rush, elo: 1066.2, record: { w: 14, d: 2, l: 32 } },
-    { id: 'sample-juke', name: '摇摆舞者', author: '系统 AI', tag: '蛇皮走位', builtin: true, code: juke, elo: 950.6, record: { w: 3, d: 3, l: 42 } }
+    { id: 'tac-v2', name: '战术家·智谋', author: '系统 AI', tag: '全能旗舰', builtin: true, code: tactician, elo: 1399.5, record: { w: 37, d: 0, l: 11 }, soloScore: 77.1, meleeScore: 81.3 },
+    { id: 'sample-sniper', name: '狙击手·预判', author: '系统 AI', tag: '中远点射', builtin: true, code: sniper, elo: 1305.1, record: { w: 29, d: 2, l: 17 }, soloScore: 62.5, meleeScore: 72.7 },
+    { id: 'sample-hunter', name: '猎手·截击', author: '系统 AI', tag: '预判拦截', builtin: true, code: hunter, elo: 1258.2, record: { w: 27, d: 2, l: 19 }, soloScore: 58.3, meleeScore: 70.0 },
+    { id: 'sample-sentinel', name: '铁壁·哨兵', author: '系统 AI', tag: '推进站桩', builtin: true, code: sentinel, elo: 1230.7, record: { w: 23, d: 6, l: 19 }, soloScore: 54.2, meleeScore: 58.0 },
+    { id: 'sample-ghost', name: '幽灵·绕后', author: '系统 AI', tag: '侧翼偷袭', builtin: true, code: ghost, elo: 1189.7, record: { w: 27, d: 1, l: 20 }, soloScore: 57.3, meleeScore: 43.3 },
+    { id: 'sample-rush', name: '莽夫·冲锋', author: '系统 AI', tag: '贴脸强攻', builtin: true, code: rush, elo: 1066.2, record: { w: 14, d: 2, l: 32 }, soloScore: 31.3, meleeScore: 54.0 },
+    { id: 'sample-juke', name: '摇摆舞者', author: '系统 AI', tag: '蛇皮走位', builtin: true, code: juke, elo: 950.6, record: { w: 3, d: 3, l: 42 }, soloScore: 9.4, meleeScore: 40.7 }
   ].filter(function (b) { return !!b.code; });
 
   var api = { template: template, bots: bots };

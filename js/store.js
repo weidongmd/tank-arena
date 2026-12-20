@@ -11,7 +11,7 @@
   var STORAGE_KEY = 'tank_arena_v1';
   var SEEDVER_KEY = 'tank_arena_seedver';
   var MINE_KEY = 'tank_arena_mine_v1';
-  var SEED_VERSION = 2;          // 内置种子 AI 大版本：升级后重置这 7 个的初始 ELO / 战绩（用户自己的 AI 不动）
+  var SEED_VERSION = 3;          // 内置种子 AI 大版本：升级后重置这 7 个的初始 ELO / 战绩 / 天梯得分（用户自己的 AI 不动）
   var K_FACTOR = 32;
   var INIT_ELO = 1200;
 
@@ -78,7 +78,21 @@
   function num(v, d) { return (typeof v === 'number' && isFinite(v)) ? v : d; }
   function isBuiltinId(id) { return builtins.some(function (b) { return b.id === id; }); }
 
-  /** 内置种子 AI 的出厂设定：带初始 ELO 与基准战绩（在线版上线时的天梯前 7 名） */
+  /** 天梯得分字段：0–100 的数字；缺失 / 非法 → null（= 未参加天梯赛） */
+  function scoreOrNull(v) {
+    if (typeof v !== 'number' || !isFinite(v) || v < 0) return null;
+    return Math.round(Math.min(100, v) * 10) / 10;
+  }
+
+  /** 总分 = 单人赛得分 × 50% + 混战得分 × 50%；两科都没成绩 → null */
+  function totalScore(b) {
+    if (!b) return null;
+    var s = scoreOrNull(b.soloScore), m = scoreOrNull(b.meleeScore);
+    if (s === null && m === null) return null;
+    return Math.round(((s || 0) + (m || 0)) / 2 * 10) / 10;
+  }
+
+  /** 内置种子 AI 的出厂设定：带初始 ELO、基准战绩与基准天梯得分（在线版上线时的天梯前 7 名） */
   function makeSeedBot(b) {
     var rec = b.record || {};
     return {
@@ -86,6 +100,7 @@
       code: b.code, builtin: true,
       elo: num(b.elo, INIT_ELO),
       wins: num(rec.w, 0), draws: num(rec.d, 0), losses: num(rec.l, 0),
+      soloScore: scoreOrNull(b.soloScore), meleeScore: scoreOrNull(b.meleeScore),
       createdAt: 0
     };
   }
@@ -103,6 +118,8 @@
       wins: num(b.wins, 0),
       losses: num(b.losses, 0),
       draws: num(b.draws, 0),
+      soloScore: scoreOrNull(b.soloScore),
+      meleeScore: scoreOrNull(b.meleeScore),
       createdAt: num(b.createdAt, 0)
     };
   }
@@ -234,6 +251,7 @@
             if (resetSeeds) {
               var seed = makeSeedBot(b);
               cur.elo = seed.elo; cur.wins = seed.wins; cur.draws = seed.draws; cur.losses = seed.losses;
+              cur.soloScore = seed.soloScore; cur.meleeScore = seed.meleeScore;
               changed = true;
             }
           });
@@ -263,9 +281,15 @@
 
     markMine: markMine,
 
-    /** 按 ELO 从高到低排序的副本 */
+    /**
+     * 按天梯总分从高到低排序的副本：
+     * 有成绩（总分非 null）的排在未参赛的之前；总分相同看 ELO，再看胜场、名字。
+     */
     sorted: function () {
       return Store.bots.slice().sort(function (a, b) {
+        var ta = totalScore(a), tb = totalScore(b);
+        if ((ta === null) !== (tb === null)) return ta === null ? 1 : -1;
+        if (ta !== tb) return tb - ta;
         return b.elo - a.elo || b.wins - a.wins || a.name.localeCompare(b.name, 'zh');
       });
     },
@@ -321,6 +345,35 @@
       return Promise.resolve(true);
     },
 
+    /**
+     * 上报一次天梯赛（5 名参赛者的单人赛得分 + 混战得分，0–100）。
+     * updates: [{ id, solo, melee }]；每场天梯赛覆盖这 5 个 AI 的旧得分。
+     */
+    reportLadder: function (updates) {
+      var list = [];
+      (Array.isArray(updates) ? updates : []).forEach(function (u) {
+        if (!u || typeof u.id !== 'string') return;
+        var solo = scoreOrNull(u.solo), melee = scoreOrNull(u.melee);
+        if (solo === null || melee === null) return;
+        list.push({ id: u.id, solo: solo, melee: melee });
+      });
+      if (!list.length) return Promise.reject(new Error('没有可结算的天梯成绩'));
+      if (Store.mode === 'remote') {
+        return api('POST', 'ladder', { updates: list }).then(function (data) {
+          if (data && Array.isArray(data.bots)) Store.bots = data.bots.map(sanitizeBot).filter(Boolean);
+          return { bots: Store.bots };
+        });
+      }
+      list.forEach(function (u) {
+        var bot = Store.get(u.id);
+        if (!bot) return;
+        bot.soloScore = u.solo;
+        bot.meleeScore = u.melee;
+      });
+      writeLocal();
+      return Promise.resolve({ bots: Store.bots });
+    },
+
     /** 上报一场对局结果并结算 ELO。scoreA 取 1 / 0.5 / 0。 */
     reportMatch: function (aId, bId, scoreA) {
       scoreA = scoreA >= 0.75 ? 1 : (scoreA >= 0.25 ? 0.5 : 0);
@@ -367,6 +420,7 @@
           } else {
             existing.name = b.name; existing.author = b.author; existing.code = b.code;
             existing.elo = b.elo; existing.wins = b.wins; existing.losses = b.losses; existing.draws = b.draws;
+            existing.soloScore = b.soloScore; existing.meleeScore = b.meleeScore;
             existing.tag = b.tag;
             updated++;
           }
@@ -382,6 +436,7 @@
     /* 供测试或外部调用 */
     applyElo: applyElo,
     expectedScore: expectedScore,
+    totalScore: totalScore,
     K_FACTOR: K_FACTOR,
     INIT_ELO: INIT_ELO
   };

@@ -1,7 +1,7 @@
 /*!
  * Tank Arena · 页面主逻辑（多车混战版）
  * 负责：参战阵容管理（2–8 辆）、代码编辑弹窗、固定步长对战循环（N 车并行决策）、
- *       动态 HUD / 排行榜结算面板、战报日志、天梯 1v1 循环赛（ELO 结算）、
+ *       动态 HUD / 排行榜结算面板、战报日志、天梯赛（前 4 + 新建 AI：单人赛单循环 + 5 场混战，各占 50%）、
  *       代码库渲染、导入导出、文档交互。
  */
 (function (global) {
@@ -395,7 +395,7 @@
     el.modalSub.textContent = idx >= 0
       ? '参战阵容第 ' + (idx + 1) + ' 位 · 改完点「应用上场」生效'
       : ((prefill && prefill.challenge)
-        ? '挑战天梯前 7 · 贴入代码后先点「保存到代码库」，再点页面顶部「开始天梯赛」'
+        ? '天梯挑战位 · 贴入代码后先点「保存到代码库」，再点页面顶部「开始天梯赛」（前 4 名 + 你的 AI 打单人赛 + 5 场混战）'
         : ((prefill && prefill.botId) ? '来源：代码库 · 尚未加入参战阵容' : '新坦克将加入参战阵容（最多 ' + MAX_TANKS + ' 辆）'));
 
     el.modalName.value = name;
@@ -578,7 +578,7 @@
     resetBoard();
 
     if (isNew && !item.botId) {
-      // 新添加的坦克默认入库（初始 ELO 1200）→ 自动进入天梯排行；开天梯赛时与 TOP 7 同场
+      // 新添加的坦克默认入库（尚未参赛）→ 进入天梯候选；开天梯赛时作为第 5 名与前 4 名打单人赛 + 混战
       var twin = findTwinBot(item);
       if (twin) {
         // 与库里已有的 AI（同名字同代码）是同一个：直接关联，不重复入库
@@ -591,7 +591,9 @@
           if (bot && bot.id) { item.botId = bot.id; saveRoster(); }
           renderLibrary();
           switchTab('ladder');
-          toast('已添加「' + name + '」并进入天梯排行（初始 ' + Math.round(Store.INIT_ELO) + ' 分），点顶部「开始天梯赛」挑战前 7');
+          var rank = 0;
+          if (bot) { var idx = Store.sorted().indexOf(Store.get(bot.id)); if (idx >= 0) rank = idx + 1; }
+          toast('已添加「' + name + '」并入库（第 ' + (rank || '—') + ' 席 · 待赛），点顶部「开始天梯赛」让它与前 4 名对战');
         }).catch(function (err) {
           renderLibrary();
           switchTab('ladder');
@@ -647,7 +649,7 @@
       refreshModalPreset();
       switchTab('ladder');
       toast('已保存「' + ((bot && bot.name) || name) + '」' +
-        (app.modal.challenge ? '，点页面顶部「开始天梯赛」冲榜' : '，已进入天梯排行，点顶部「开始天梯赛」即可出战'));
+        (app.modal.challenge ? '，点页面顶部「开始天梯赛」：前 4 名 + 你的 AI 开赛' : '，已进入天梯候选，点顶部「开始天梯赛」即可出战'));
     } catch (err) {
       setModalStatus('bad', '✗ ' + ((err && err.message) || err));
       toast('保存失败：' + (err && err.message ? err.message : err), 'err');
@@ -1578,8 +1580,10 @@
 
   function renderBotCards() {
     el.libCount.textContent = Store.bots.length;
+    var rankIdx = {};
+    Store.sorted().forEach(function (b, i) { rankIdx[b.id] = i; });
     var sorted = Store.bots.slice().sort(function (a, b) {
-      return (a.builtin ? 1 : 0) - (b.builtin ? 1 : 0) || b.elo - a.elo;
+      return (a.builtin ? 1 : 0) - (b.builtin ? 1 : 0) || rankIdx[a.id] - rankIdx[b.id];
     });
     var canDelete = Store.mode === 'local';
     var html = '';
@@ -1588,13 +1592,15 @@
       var preview = b.code.split('\n').slice(0, 3).join('\n');
       var mine = !b.builtin && Store.isMine(b.id);
       var canEdit = b.builtin || mine || Store.mode !== 'remote';
+      var total = Store.totalScore(b);
       html += '<article class="bot-card' + (b.builtin ? ' builtin' : (mine ? ' mine' : '')) + '">' +
         '<div class="bot-card-head">' +
           '<div class="bot-title"><span class="bot-name">' + esc(b.name) + '</span>' +
             (b.builtin ? '<span class="badge">内置</span>' : (mine ? '<span class="badge mine">我的</span>' : '<span class="badge">玩家</span>')) +
             (b.tag ? '<span class="badge tag">' + esc(b.tag) + '</span>' : '') +
           '</div>' +
-          '<div class="bot-elo">' + Math.round(b.elo) + '<small>ELO</small></div>' +
+          '<div class="bot-elo" title="天梯总分 = 单人赛得分 × 50% + 混战得分 × 50%' + (total === null ? '（尚未参加天梯赛）' : '') + '">' +
+            (total === null ? '—' : total.toFixed(1)) + '<small>总分</small></div>' +
         '</div>' +
         '<div class="bot-meta"><span>作者：' + esc(b.author) + '</span><span>' + lines + ' 行</span><span>' + b.wins + ' 胜 ' + b.draws + ' 平 ' + b.losses + ' 负</span></div>' +
         '<pre class="bot-preview">' + esc(preview) + '</pre>' +
@@ -1608,23 +1614,23 @@
     el.libraryGrid.innerHTML = html;
   }
 
+  function fmtScore(v) { return (v === null || v === undefined) ? '—' : Number(v).toFixed(1); }
+
   function renderLadder() {
     var rows = Store.sorted();
-    var top = rows.slice(0, 7);      // 在线版固定展示前 7 名种子/擂主
+    var top = rows.slice(0, 7);      // 在线版固定展示前 7 名（按总分降序）
     var html = '';
     top.forEach(function (b, i) {
-      var games = b.wins + b.draws + b.losses;
-      var rate = games ? Math.round((b.wins + b.draws * 0.5) / games * 100) + '%' : '—';
+      var total = Store.totalScore(b);
       var canDelete = Store.mode === 'local' && !b.builtin;
       var mine = !b.builtin && Store.isMine(b.id);
-      html += '<tr class="' + (i === 0 && games ? 'top1' : '') + (mine ? ' mine' : '') + '">' +
+      html += '<tr class="' + (i === 0 && total !== null ? 'top1' : '') + (mine ? ' mine' : '') + '">' +
         '<td class="col-rank"><span class="rank r' + (i + 1) + '">' + (i + 1) + '</span></td>' +
         '<td><div class="t-name">' + esc(b.name) + (mine ? ' <span class="badge mine">我的</span>' : '') + '</div><div class="t-sub">' + esc(b.tag || '自定义 AI') + '</div></td>' +
         '<td class="t-author">' + esc(b.author) + '</td>' +
-        '<td class="col-num t-elo">' + b.elo.toFixed(1) + '</td>' +
-        '<td class="col-num">' + games + '</td>' +
-        '<td class="col-num"><span class="w">' + b.wins + '</span> / <span class="d">' + b.draws + '</span> / <span class="l">' + b.losses + '</span></td>' +
-        '<td class="col-num">' + rate + '</td>' +
+        '<td class="col-num t-solo">' + fmtScore(b.soloScore) + '</td>' +
+        '<td class="col-num t-melee">' + fmtScore(b.meleeScore) + '</td>' +
+        '<td class="col-num t-total">' + fmtScore(total) + '</td>' +
         '<td class="col-ops">' +
           '<button class="btn tiny primary-line" data-act="add" data-id="' + esc(b.id) + '" type="button" title="加入右侧参战阵容（热身测试用）">加入热身</button>' +
           (canDelete ? '<button class="btn tiny ghost" data-act="del" data-id="' + esc(b.id) + '" type="button">删除</button>' : '') +
@@ -1636,50 +1642,97 @@
     var bestMine = myRows.length ? myRows[0] : null;
     var bestRank = bestMine ? rows.indexOf(bestMine) + 1 : 0;
     var onBoard = (bestMine && bestRank <= 7) ? { b: bestMine, rank: bestRank } : null;
+    var scoreNote = function (b) {
+      var t = Store.totalScore(b);
+      return t === null ? '尚未参赛' : '总分 ' + t.toFixed(1);
+    };
     var claim;
-    if (onBoard) claim = '你的「' + onBoard.b.name + '」已上榜第 ' + onBoard.rank + ' 名 · 可继续上传新代码把它挤下去';
-    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（ELO ' + bestMine.elo.toFixed(1) + '）· 点顶部开始天梯赛冲进前 7';
-    else claim = '粘贴你（或大模型）写的 think(state, memory) 代码，保存后点页面顶部「开始天梯赛」挑战前 7';
+    if (onBoard) claim = '你的「' + onBoard.b.name + '」已上榜第 ' + onBoard.rank + ' 名（' + scoreNote(onBoard.b) + '）· 可继续上传新代码把它挤下去';
+    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（' + scoreNote(bestMine) + '）· 点顶部「开始天梯赛」：前 4 名 + 你的 AI 打单人赛单循环 + 5 场混战';
+    else claim = '粘贴你（或大模型）写的 think(state, memory) 代码，保存后点页面顶部「开始天梯赛」挑战前 4 名';
     html += '<tr class="ladder-upload-row" title="点击上传你的 AI 代码">' +
       '<td class="col-rank"><span class="rank r8">8</span></td>' +
       '<td><div class="t-name">上传你的 AI 代码 <span class="badge mine">挑战位</span></div><div class="t-sub">' + esc(claim) + '</div></td>' +
       '<td class="t-author">等你来战</td>' +
-      '<td class="col-num t-elo">—</td><td class="col-num">—</td><td class="col-num">—</td><td class="col-num">—</td>' +
+      '<td class="col-num">—</td><td class="col-num">—</td><td class="col-num">—</td>' +
       '<td class="col-ops"><button class="btn tiny primary-line" data-act="upload" type="button">上传代码</button></td></tr>';
 
     el.ladderBody.innerHTML = html;
-    var played = rows.filter(function (b) { return b.wins + b.draws + b.losses > 0; }).length;
-    el.tabsMeta.textContent = rows.length + ' 个 AI · ' + played + ' 个已参赛 · ' + (Store.mode === 'remote' ? '云端联机' : '本地模式');
+    var scored = rows.filter(function (b) { return Store.totalScore(b) !== null; }).length;
+    el.tabsMeta.textContent = rows.length + ' 个 AI · ' + scored + ' 个已参赛 · ' + (Store.mode === 'remote' ? '云端联机' : '本地模式');
     if (isLadderLocked()) updateLadderProgress();
   }
 
-  /* ============================ 天梯赛（1v1 双循环） ============================ */
+  /* ============================ 天梯赛（前 4 名 + 新建 AI；单人赛单循环 + 5 场混战，各 50%） ============================ */
 
-  function buildLadderPairs(bots) {
-    var pairs = [];
-    var base = (Date.now() ^ ((Math.random() * 0xffffffff) >>> 0)) >>> 0;
-    var pairNo = 0;
-    for (var i = 0; i < bots.length; i++) {
-      for (var j = i + 1; j < bots.length; j++) {
-        var map = Eng.MAPS[(pairs.length / 2) % Eng.MAPS.length];
-        // 同一对 AI 的两场共用出生点种子、阵容顺序互换：两边各占一次每个随机点位，条件对等
-        var seed = (base + (pairNo++) * 2654435761) >>> 0;
-        pairs.push({ a: i, b: j, mapId: map.id, seed: seed });
-        pairs.push({ a: j, b: i, mapId: map.id, seed: seed });
+  var LADDER_MELEE_ROUNDS = 5;
+
+  /** 本轮 5 名参赛者：当前排名前 4 + 最近新建的机器人（已在前 4 或没有则按排名补足第 5 位） */
+  function pickLadderField() {
+    var ranked = Store.sorted();
+    var field = ranked.slice(0, 4);
+    if (ranked.length <= 4) return field;
+    var mine = ranked.filter(function (b) {
+      return !b.builtin && Store.isMine(b.id) && field.indexOf(b) < 0;
+    }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+    var fifth = mine[0] || null;
+    if (!fifth) {
+      for (var i = 4; i < ranked.length; i++) {
+        if (field.indexOf(ranked[i]) < 0) { fifth = ranked[i]; break; }
       }
     }
-    return pairs;
+    if (fifth) field.push(fifth);
+    return field;
   }
 
-  function updateLadderProgress(A, B) {
+  /** 赛程：先单人赛单循环（每对 1 场），再 5 场全员混战 */
+  function buildLadderSchedule(bots) {
+    var games = [];
+    var base = (Date.now() ^ ((Math.random() * 0xffffffff) >>> 0)) >>> 0;
+    var no = 0;
+    for (var i = 0; i < bots.length; i++) {
+      for (var j = i + 1; j < bots.length; j++) {
+        var map = Eng.MAPS[no % Eng.MAPS.length];
+        games.push({ kind: 'solo', a: i, b: j, mapId: map.id, seed: (base + (no++) * 2654435761) >>> 0 });
+      }
+    }
+    for (var r = 0; r < LADDER_MELEE_ROUNDS; r++) {
+      var map2 = Eng.MAPS[no % Eng.MAPS.length];
+      games.push({ kind: 'melee', a: -1, b: -1, mapId: map2.id, seed: (base + (no++) * 2654435761) >>> 0 });
+    }
+    return games;
+  }
+
+  /** 混战名次分：n 辆时第 1 名 n 分 … 最后 1 分；并列名次（名次判定完全一致）取所占名次的平均分 */
+  function meleePoints(state) {
+    var order = ranking(state);
+    var n = order.length;
+    var pts = new Array(n);
+    var keyOf = function (t) { return t.hp + '|' + (t.alive ? 1 : 0) + '|' + t.stats.kills + '|' + t.stats.dmg; };
+    var i = 0;
+    while (i < n) {
+      var k = keyOf(state.tanks[order[i]]);
+      var j = i + 1;
+      while (j < n && keyOf(state.tanks[order[j]]) === k) j++;
+      var sum = 0;
+      for (var q = i; q < j; q++) sum += n - q;
+      var avg = sum / (j - i);
+      for (var q2 = i; q2 < j; q2++) pts[order[q2]] = avg;
+      i = j;
+    }
+    return pts;
+  }
+
+  function updateLadderProgress(label) {
     var lad = app.ladder;
     if (!lad) return;
+    if (label) lad.label = label;
     var done = lad.total ? Math.min(100, lad.done / lad.total * 100) : 0;
     el.ladderBar.style.width = done.toFixed(1) + '%';
-    if (A && B) {
-      el.ladderText.textContent = '第 ' + (lad.done + 1) + ' / ' + lad.total + ' 场 · ' + A.name + ' vs ' + B.name + ' · 地图「' + Eng.getMap(lad.pairs[lad.current].mapId).name + '」';
-    } else if (lad.done >= lad.total) {
-      el.ladderText.textContent = '已完成全部 ' + lad.total + ' 场对局';
+    if (lad.done >= lad.total) {
+      el.ladderText.textContent = '已完成全部 ' + lad.total + ' 场对局（单人赛 ' + lad.soloTotal + ' 场 + 混战 ' + lad.meleeTotal + ' 场）';
+    } else if (lad.label) {
+      el.ladderText.textContent = lad.label;
     } else {
       el.ladderText.textContent = '已完成 ' + lad.done + ' / ' + lad.total + ' 场';
     }
@@ -1692,73 +1745,118 @@
     el.btnLadderStop.textContent = '正在停止（等本场结束）…';
   }
 
+  /** 结算本轮 5 名的单人赛得分 / 混战得分（0–100）并写回代码库 */
+  async function commitLadderScores(field, soloPts, meleePts, n) {
+    var maxSolo = Math.max(1, n - 1);
+    var maxMelee = Math.max(1, LADDER_MELEE_ROUNDS * n);
+    var r1 = function (v) { return Math.round(v * 10) / 10; };
+    var updates = field.map(function (b) {
+      return { id: b.id, solo: r1(soloPts[b.id] / maxSolo * 100), melee: r1(meleePts[b.id] / maxMelee * 100) };
+    });
+    try {
+      await Store.reportLadder(updates);
+      app.ladder.result = updates;
+    } catch (err) {
+      pushLog('<span class="tag err">积分</span>天梯得分上报失败：' + esc((err && err.message) || err));
+      toast('天梯得分上报失败：' + ((err && err.message) || err), 'err');
+    }
+  }
+
   async function startLadder() {
     if (isLadderLocked()) return;
     if (app.starting) return;
     if (app.running) pauseMatch();
-    // 天梯赛参与者 = 当前 TOP 7 + 你添加的坦克（不在前 7 时按 ELO 补入），最多 8 辆
-    var ranked = Store.sorted();
-    var bots = ranked.slice(0, 7);
-    var mineExtra = ranked.filter(function (b) { return Store.isMine(b.id) && bots.indexOf(b) < 0; });
-    for (var e = 0; e < mineExtra.length && bots.length < 8; e++) bots.push(mineExtra[e]);
-    if (bots.length < 2) { toast('代码库里至少需要 2 个 AI 才能开赛', 'warn'); return; }
+    var field = pickLadderField();
+    if (field.length < 2) { toast('代码库里至少需要 2 个 AI 才能开赛', 'warn'); return; }
 
-    var pairs = buildLadderPairs(bots);
+    var games = buildLadderSchedule(field);
+    var soloTotal = 0, meleeTotal = 0;
+    games.forEach(function (g) { if (g.kind === 'solo') soloTotal++; else meleeTotal++; });
     app.ladder = {
-      active: true, stop: false, total: pairs.length, done: 0, current: 0,
-      pairs: pairs, bots: bots, startedAt: Date.now(), prevSpeed: app.speed
+      active: true, stop: false, total: games.length, done: 0, current: 0,
+      games: games, pairs: games, bots: field, soloTotal: soloTotal, meleeTotal: meleeTotal,
+      label: '', startedAt: Date.now(), prevSpeed: app.speed, result: null
     };
     setSpeed(8);
     setLadderUi(true);
     renderRoster();
     el.ladderProgress.classList.remove('hidden');
-    updateLadderProgress();
+    updateLadderProgress('参赛 ' + field.length + ' 名：' + field.map(function (b) { return b.name; }).join(' / '));
     switchTab('ladder');
     // 不滚动页面：开赛后保持当前视口，进度条在下方天梯面板里更新
 
+    var n = field.length;
+    var soloPts = {}, meleePts = {};
+    field.forEach(function (b) { soloPts[b.id] = 0; meleePts[b.id] = 0; });
+    var completed = false;
     try {
-      for (var k = 0; k < pairs.length; k++) {
+      for (var k = 0; k < games.length; k++) {
         if (app.ladder.stop) break;
-        var p = pairs[k];
-        var A = bots[p.a], B = bots[p.b];
+        var g = games[k];
         app.ladder.current = k;
-        updateLadderProgress(A, B);
+        var mapName = Eng.getMap(g.mapId).name;
         el.ladderBanner.classList.remove('hidden');
-        el.ladderBanner.innerHTML = '<span class="lb-tag">天梯赛 ' + (k + 1) + '/' + pairs.length + '</span>' +
-          '<b>' + esc(A.name) + '</b> <em>VS</em> <b>' + esc(B.name) + '</b>' +
-          '<span class="lb-map">' + esc(Eng.getMap(p.mapId).name) + '</span>';
-
-        var ok = await beginMatch({
-          mode: 'ladder', mapId: p.mapId, seed: p.seed,
-          tanks: [
-            { name: A.name, author: A.author, code: A.code, color: COLORS[0] },
-            { name: B.name, author: B.author, code: B.code, color: COLORS[1] }
-          ]
-        });
-        if (!ok) {
-          app._doneWaiters = [];
-          pushLog('<span class="tag err">跳过</span>「' + esc(A.name) + '」或「' + esc(B.name) + '」无法运行，本场跳过');
-          await sleep(120);
-          continue;
-        }
-        var info = await new Promise(function (resolve) { app._doneWaiters.push(resolve); });
-        var w = info.result.winner;
-        var scoreA = w === 0 ? 1 : (w === 1 ? 0 : 0.5);
-        try {
-          await Store.reportMatch(A.id, B.id, scoreA);
-        } catch (err) {
-          pushLog('<span class="tag err">积分</span>ELO 上报失败：' + esc((err && err.message) || err));
+        var ok, info;
+        if (g.kind === 'solo') {
+          var A = field[g.a], B = field[g.b];
+          updateLadderProgress('第 ' + (k + 1) + ' / ' + games.length + ' 场 · 单人赛 ' + (k + 1) + ' / ' + soloTotal + ' · ' + A.name + ' VS ' + B.name + ' · 地图「' + mapName + '」');
+          el.ladderBanner.innerHTML = '<span class="lb-tag">单人赛 ' + (k + 1) + '/' + soloTotal + '</span>' +
+            '<b>' + esc(A.name) + '</b> <em>VS</em> <b>' + esc(B.name) + '</b>' +
+            '<span class="lb-map">' + esc(mapName) + '</span>';
+          ok = await beginMatch({
+            mode: 'ladder', mapId: g.mapId, seed: g.seed,
+            tanks: [
+              { name: A.name, author: A.author, code: A.code, color: COLORS[0] },
+              { name: B.name, author: B.author, code: B.code, color: COLORS[1] }
+            ]
+          });
+          if (!ok) {
+            app._doneWaiters = [];
+            pushLog('<span class="tag err">跳过</span>「' + esc(A.name) + '」或「' + esc(B.name) + '」无法运行，本场跳过');
+            await sleep(120);
+            continue;
+          }
+          info = await new Promise(function (resolve) { app._doneWaiters.push(resolve); });
+          var w = info.result.winner;
+          var scoreA = w === 0 ? 1 : (w === 1 ? 0 : 0.5);
+          soloPts[A.id] += scoreA;
+          soloPts[B.id] += 1 - scoreA;
+          try {
+            await Store.reportMatch(A.id, B.id, scoreA);
+          } catch (err) {
+            pushLog('<span class="tag err">积分</span>ELO 上报失败：' + esc((err && err.message) || err));
+          }
+        } else {
+          updateLadderProgress('第 ' + (k + 1) + ' / ' + games.length + ' 场 · 混战 ' + (k - soloTotal + 1) + ' / ' + meleeTotal + ' · ' + n + ' 辆同场 · 地图「' + mapName + '」');
+          el.ladderBanner.innerHTML = '<span class="lb-tag">混战 ' + (k - soloTotal + 1) + '/' + meleeTotal + '</span>' +
+            '<b>' + field.map(function (b) { return esc(b.name); }).join(' · ') + '</b>' +
+            '<span class="lb-map">' + esc(mapName) + '</span>';
+          ok = await beginMatch({
+            mode: 'ladder', mapId: g.mapId, seed: g.seed,
+            tanks: field.map(function (b, i) { return { name: b.name, author: b.author, code: b.code, color: rosterColor(i) }; })
+          });
+          if (!ok) {
+            app._doneWaiters = [];
+            pushLog('<span class="tag err">跳过</span>混战无法运行，本场跳过');
+            await sleep(120);
+            continue;
+          }
+          info = await new Promise(function (resolve) { app._doneWaiters.push(resolve); });
+          var mpts = meleePoints(info.state);
+          field.forEach(function (b, i) { meleePts[b.id] += mpts[i] || 0; });
         }
         app.ladder.done = k + 1;
         renderLibrary();
-        await sleep(480);
+        await sleep(220);
       }
+      completed = !app.ladder.stop && app.ladder.done >= games.length;
     } finally {
-      finishLadder();
+      if (completed) await commitLadderScores(field, soloPts, meleePts, n);
+      finishLadder(completed);
     }
   }
 
-  function finishLadder() {
+  function finishLadder(completed) {
     var lad = app.ladder;
     if (!lad) return;
     lad.active = false;
@@ -1771,7 +1869,11 @@
     renderLibrary();
     hideOverlay();
     var secs = Math.round((Date.now() - lad.startedAt) / 1000);
-    toast('天梯赛' + (lad.stop ? '已停止' : '完成') + '：结算 ' + lad.done + ' 场，用时 ' + secs + ' 秒');
+    if (completed && lad.result) {
+      toast('天梯赛完成：' + lad.bots.length + ' 名参赛者的单人赛 / 混战得分已更新，用时 ' + secs + ' 秒');
+    } else {
+      toast('天梯赛已停止（' + lad.done + ' / ' + lad.total + ' 场），本轮成绩未计入天梯', 'warn');
+    }
     if (app.state) {
       renderHud();
       setPlayButton(app.state.finished ? 'finished' : 'idle');

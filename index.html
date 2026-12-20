@@ -23,11 +23,11 @@
       </div>
       <div class="brand-text">
         <h1>TANK <span>ARENA</span></h1>
-        <p>AI 编程坦克大战 · 2–8 辆混战热身，1v1 天梯争榜，看谁的代码活到最后</p>
+        <p>AI 编程坦克大战 · 2–8 辆混战热身，天梯赛单人赛 + 混战各占 50%</p>
       </div>
     </div>
     <div class="top-center" aria-label="天梯赛入口">
-      <button class="btn primary ladder-cta" id="btnLadder" type="button" title="当前 TOP 7 + 你添加的坦克 两两 1v1 双循环，按 ELO 结算（页面最上方中间）">
+      <button class="btn primary ladder-cta" id="btnLadder" type="button" title="前 4 名 + 你新建的坦克：单人赛单循环 + 5 场混战，各占 50%（页面最上方中间）">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>开始天梯赛</span>
       </button>
       <button class="btn danger-line ladder-cta hidden" id="btnLadderStop" type="button">停止天梯赛</button>
@@ -129,7 +129,7 @@
       <div class="pane-head">
         <div>
           <h3>天梯排行榜 <span class="count-badge">TOP 7 + 第 8 席</span></h3>
-          <p class="muted">在线版固定展示天梯前 7 名，第 8 个位置留给你上传新代码踢馆。<b>云端联机</b>时所有访客共享同一份代码库与 ELO，榜单约每 8 秒自动同步。点第 8 行上传 AI（或在右侧「添加坦克」）→ 新坦克默认入库、自动进入天梯排行；点页面最上方中间的「开始天梯赛」：当前 TOP 7 与你添加的 AI 两两 1v1 各打 2 场（同图同出生点、互换先后手，最多 8 辆），胜场够多就能挤进前 7。右侧的 2–8 辆混战属于「热身测试」，不计分。</p>
+          <p class="muted">在线版固定展示天梯前 7 名，第 8 个位置留给你上传新代码踢馆。<b>云端联机</b>时所有访客共享同一份代码库与天梯成绩，榜单约每 8 秒自动同步。点第 8 行上传 AI（或在右侧「添加坦克」）→ 新坦克默认入库；点页面最上方中间的「开始天梯赛」：当前<b>前 4 名 + 你新建的坦克</b>共 5 名，先打<b>单人赛单循环</b>（每对 1 场，共 10 场），再打 <b>5 场 5 车混战</b>。单人赛得分（胜 1 / 平 0.5，满分 100）与混战得分（每场按名次 5/4/3/2/1，5 场满分 100）<b>各占 50%</b> 合成总分，榜单按总分排序。右侧的 2–8 辆混战属于「热身测试」，不计分。</p>
         </div>
         <div class="pane-actions">
           <button class="btn ghost small" id="btnRefresh" type="button">刷新</button>
@@ -148,10 +148,9 @@
               <th class="col-rank">#</th>
               <th>AI 名称</th>
               <th>作者 / 模型</th>
-              <th class="col-num">ELO</th>
-              <th class="col-num">场次</th>
-              <th class="col-num">胜 / 平 / 负</th>
-              <th class="col-num">得分率</th>
+              <th class="col-num" title="单人赛单循环：每对 1 场，胜 1 / 平 0.5 / 负 0，满分 100（占 50%）">单人赛得分</th>
+              <th class="col-num" title="5 场 5 车混战：每场名次 5/4/3/2/1 分，满分 100（占 50%）">混战得分</th>
+              <th class="col-num" title="总分 = 单人赛得分 × 50% + 混战得分 × 50%">总分</th>
               <th class="col-ops">操作</th>
             </tr>
           </thead>
@@ -165,7 +164,7 @@
       <div class="pane-head">
         <div>
           <h3>代码库 <span class="count-badge" id="libCount">0</span></h3>
-          <p class="muted">内置示例与你保存的 AI 都在这里；云端联机时这里展示所有访客提交的 AI。点「加入对战」把它放进右侧参战阵容（最多 8 辆）。天梯赛 = 当前 TOP 7 + 你添加的 AI（最多 8 辆，两两 1v1 双循环）。</p>
+          <p class="muted">内置示例与你保存的 AI 都在这里；云端联机时这里展示所有访客提交的 AI。点「加入对战」把它放进右侧参战阵容（最多 8 辆）。天梯赛 = 当前前 4 名 + 你新建的坦克（共 5 名，单人赛单循环 + 5 场混战，各占 50%）。</p>
         </div>
       </div>
       <div class="library-grid" id="libraryGrid"></div>
@@ -298,7 +297,7 @@
           <ul class="tips">
             <li><b>改 / 加坦克</b>：右侧参战阵容点卡片「编辑」打开弹窗；「＋ 添加坦克」新增（可粘贴代码、从代码库或示例载入、上传 <code>.js</code>），场上 2–8 辆。</li>
             <li><b>热身测试</b>：点「开始对战」或按空格（右上角「热身测试」也会回到战场直接开练）——用当前 2–8 辆阵容打一场<b>不计分</b>的自由混战；支持暂停与 1x / 2x / 4x / 8x 速度，可切 4 张地图。</li>
-            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」（1v1 双循环 ELO），参赛 = <b>当前 TOP 7 + 你添加的坦克</b>（最多 8 辆），开赛时页面不跳动。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>：点第 8 行上传，或在右侧「＋ 添加坦克 / 应用上场」，新坦克都会默认入库并进入天梯排行（初始 1200 分）→ 开天梯赛 → 积分进前 7 就上榜，被挤下的第 7 名回到代码库等你再打回来。云端联机时所有访客的赛果记在同一张榜上，约每 8 秒自动同步。</li>
+            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」：参赛 = <b>当前排名前 4 名 + 你新建的坦克</b>（共 5 名；若新建坦克已在前 4，则按排名补足第 5 名），开赛时页面不跳动。先打<b>单人赛单循环</b>（5 名两两 1 场，共 10 场），再打 <b>5 场混战</b>（5 辆同场）——单人赛得分与混战得分<b>各占 50%</b> 合成总分，榜单按总分排序。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>：点第 8 行上传，或在右侧「＋ 添加坦克 / 应用上场」，新坦克默认入库并进入天梯候选（初始无成绩，第 8 席等你点开赛）→ 开天梯赛 → 总分进前 7 就上榜，被挤下的第 7 名回到代码库等你再打回来。云端联机时所有访客的赛果记在同一张榜上，约每 8 秒自动同步。</li>
             <li><b>上场回顾</b>：每场结束自动保存最近 6 场（热身测试 + 天梯赛都录）；点战场控制栏「上场回顾」或结算面板「回看本场」重放，可拖进度条、切速度、导出回放 JSON。</li>
           </ul>
         </div>
@@ -325,7 +324,7 @@
                 <tr><td>碰撞</td><td>整步判定：车身整体能进才移动；斜着顶到掩体 / 其他坦克会停住（不会沿墙滑行），平行贴墙可正常行驶</td></tr>
                 <tr><td>火力</td><td>开火冷却 0.6 秒，子弹 640 px/s、存活 2.2 秒、碰撞半径 4 px；自己的子弹不会伤到自己</td></tr>
                 <tr><td>单局时长</td><td>45 秒</td></tr>
-                <tr><td>天梯赛制</td><td>1v1：每对 AI 打 2 场（同一地图、共用同一出生点分配并互换阵营，双方各占一次每个随机点位），地图在不同对局间轮换；每场独立结算 ELO（K=32，平局各 0.5）。参赛 = 当前 TOP 7 + 你添加的坦克（最多 8 辆，双循环）；添加坦克默认入库并进入天梯排行（初始 1200 分）。在线版榜单固定显示 TOP 7 + 第 8 上传位；热身测试（多车混战）不计分</td></tr>
+                <tr><td>天梯赛制</td><td>参赛 5 名 = 当前前 4 名 + 你新建的坦克（已在前 4 或没有时按排名补足第 5 名）。① 单人赛单循环：每对 1 场，共 10 场，胜 1 / 平 0.5 / 负 0，得分 = 积分 / 4 × 100（同时按 K=32 结算 ELO）；② 混战 5 场：5 辆同场，每场按名次给分（第 1 名 5 分 … 第 5 名 1 分，并列取平均），得分 = 总分 / 25 × 100；总分 = 单人赛得分 × 50% + 混战得分 × 50%，榜单按总分排序（并列看 ELO）。两科都没成绩的 AI 记为「未赛」排最后；在线版榜单固定显示 TOP 7 + 第 8 上传位；热身测试（多车混战）不计分</td></tr>
               </tbody>
             </table>
           </div>
@@ -333,7 +332,7 @@
         <div class="doc-block">
           <h3>两种运行模式</h3>
           <ul class="tips">
-            <li><b>在线版 · 云端联机（共享实时天梯）</b>：GitHub Pages 上的在线版会把请求发到托管的共享后端（<code>server.js</code>）：代码库、ELO 与全部赛果存在同一份 <code>state.json</code>，<b>所有访客看到同一张天梯榜</b>，每场天梯赛的赛果实时写回、榜单约每 8 秒自动同步；你上传的 AI 会出现在所有人的代码库里（浏览器记住哪些是「我的」）。右上角胶囊显示「云端联机」。URL 加 <code>?local=1</code> 可强制本地模式。</li>
+            <li><b>在线版 · 云端联机（共享实时天梯）</b>：GitHub Pages 上的在线版会把请求发到托管的共享后端（<code>server.js</code>）：代码库、天梯得分与 ELO 存在同一份 <code>state.json</code>，<b>所有访客看到同一张天梯榜</b>，每场天梯赛的赛果实时写回、榜单约每 8 秒自动同步；你上传的 AI 会出现在所有人的代码库里（浏览器记住哪些是「我的」）。右上角胶囊显示「云端联机」。URL 加 <code>?local=1</code> 可强制本地模式。</li>
             <li><b>本地模式</b>（直接双击打开 / 任意静态空间 / 加 <code>?local=1</code>）：代码库、ELO 与当前参战阵容都只保存在你自己浏览器的 localStorage，可导出 / 导入 JSON。</li>
             <li><b>自建云端</b>（运行 <code>node server.js</code> 后访问站点）：同源调用 <code>/api/*</code>，数据落在你的 <code>data/state.json</code>；可通过 <code>ALLOW_ORIGIN</code> 控制跨域来源、<code>DATA_FILE</code> 指定数据文件、<code>ADMIN_TOKEN</code> 开启删除接口。</li>
           </ul>
@@ -398,7 +397,7 @@
         <span class="muted" id="modalCount">0 行</span>
         <span class="foot-grow"></span>
         <button class="btn ghost" id="modalCancel" type="button">取消</button>
-        <button class="btn ghost" id="modalSave" type="button" title="存入代码库，天梯赛即可让它 1v1 出战">保存到代码库</button>
+        <button class="btn ghost" id="modalSave" type="button" title="存入代码库，天梯赛即可让它出战（前 4 + 你的 AI）">保存到代码库</button>
         <button class="btn primary" id="modalApply" type="button">应用上场</button>
       </div>
     </div>

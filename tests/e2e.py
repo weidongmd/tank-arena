@@ -8,8 +8,8 @@ TANK ARENA 在线版（GitHub Pages 静态版）端到端测试（Playwright + C
   3. 天梯榜：固定 TOP 7 + 第 8 行上传新代码位（8 行，最后一行 = ladder-upload-row）
   4. 自动开打一场 → 结算 → 回看本场：回放弹窗 canvas / 播放 / 暂停 / 进度拖动 / 历史列表 / ESC 关闭
   5. 顶栏「热身测试」按钮开练；回放列表累加
-  6. 天梯赛全流程（7 个种子 84 场）：入口按钮在顶栏、锁阵容、VS 横幅、完赛、ELO 变化、回放归档
-  7. 第 8 行点开「上传你的 AI 代码」弹窗：保存到代码库 → 应用上场 → 天梯榜仍 7 + 1 行
+  6. 天梯赛全流程（前 4 + 第 5 名：单人赛单循环 10 场 + 5 场混战，各占 50%，总分排序）
+  7. 第 8 行点开「上传你的 AI 代码」弹窗：保存到代码库 → 应用上场 → 天梯榜仍 7 + 1 行（新 AI 尚未参赛）
   8. 弹窗编辑 / 语法拦截 / 增删 / 编译失败出局 / 2 辆 1v1 兼容
   9. 响应式：820 与 390 宽无横向溢出，顶栏天梯按钮在视口内
 
@@ -18,6 +18,7 @@ TANK ARENA 在线版（GitHub Pages 静态版）端到端测试（Playwright + C
     python tests/e2e.py [http://127.0.0.1:8123/index.html]
 """
 import sys, os, re, time, json, traceback
+from decimal import Decimal, ROUND_HALF_UP
 from playwright.sync_api import sync_playwright
 
 URL = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8123/index.html?local=1'
@@ -111,6 +112,8 @@ def main():
             hasShot: bs.every(b => b.code.indexOf('shotBlocked') >= 0),
             hasMuzzle: bs.every(b => b.code.indexOf('muzzlePos') >= 0),
             elos: bs.map(b => b.elo),
+            scores: bs.map(b => [b.soloScore, b.meleeScore]),
+            totals: bs.map(b => window.TankStore.totalScore(b)),
             tplShot: (window.SampleBots.template || '').indexOf('shotBlocked') >= 0
           };
         }""")
@@ -120,6 +123,13 @@ def main():
         check('7 个内置 AI 代码都含 muzzlePos（炮口点）', botinfo['hasMuzzle'])
         check('模板也演示 shotBlocked', botinfo['tplShot'])
         check('7 个种子带不同基准 ELO', len(set(botinfo['elos'])) == 7, botinfo['elos'])
+        check('7 个种子带基准单人赛 / 混战得分（0–100）',
+              all(isinstance(x[0], (int, float)) and isinstance(x[1], (int, float)) and 0 <= x[0] <= 100 and 0 <= x[1] <= 100 for x in botinfo['scores']),
+              botinfo['scores'])
+        check('种子总分 = (单人赛 + 混战) / 2 且各不相同',
+              len(set(botinfo['totals'])) == 7 and
+              all(abs(float(Decimal(str((x[0] + x[1]) / 2)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)) - t) < 1e-9 for x, t in zip(botinfo['scores'], botinfo['totals'])),
+              botinfo['totals'])
         helpers_ok = page.evaluate("""() => {
           const h = window.TankEngine && window.TankEngine.helpers;
           if (!h) return false;
@@ -145,12 +155,25 @@ def main():
             ranks: Array.from(document.querySelectorAll('#ladderBody tr:not(.ladder-upload-row) .rank')).map(e => e.textContent.trim()),
             lastRank: trs.length ? (trs[trs.length - 1].querySelector('.rank') || {}).textContent : '',
             lastText: trs.length ? trs[trs.length - 1].textContent : '',
-            btnText: trs.length ? (trs[trs.length - 1].querySelector('button[data-act="upload"]') || {}).textContent : ''
+            btnText: trs.length ? (trs[trs.length - 1].querySelector('button[data-act="upload"]') || {}).textContent : '',
+            headers: Array.from(document.querySelectorAll('.ladder-table thead th')).map(e => e.textContent.trim()),
+            cols: trs.length ? trs[0].querySelectorAll('td').length : 0,
+            scores: Array.from(document.querySelectorAll('#ladderBody tr:not(.ladder-upload-row)')).map(tr =>
+              Array.from(tr.querySelectorAll('td')).slice(3, 6).map(td => td.textContent.trim()))
           };
         }""")
         check('天梯榜固定 8 行（7 名 + 1 上传位）', lad['n'] == 8, 'rows=%d' % lad['n'])
         check('仅 1 行上传位且在最后一行', lad['upload'] == 1 and lad['lastUpload'])
         check('前 7 行名次为 1..7', lad['ranks'] == [str(i) for i in range(1, 8)], lad['ranks'])
+        check('表头含「单人赛得分 / 混战得分 / 总分」三列',
+              lad['headers'] == ['#', 'AI 名称', '作者 / 模型', '单人赛得分', '混战得分', '总分', '操作'] and lad['cols'] == 7, lad['headers'])
+        check('前 7 行三列分数齐全（形如 79.2）',
+              all(all(re.match(r'^\d+\.\d$', c) for c in row) for row in lad['scores']), lad['scores'][:3])
+        check('初始榜按总分降序',
+              all(float(lad['scores'][i][2]) >= float(lad['scores'][i + 1][2]) for i in range(6)), [r[2] for r in lad['scores']])
+        check('初始榜总分 = 两科均值',
+              all(abs(float(Decimal(str((float(r[0]) + float(r[1])) / 2)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)) - float(r[2])) < 1e-9 for r in lad['scores']),
+              lad['scores'][:3])
         check('第 8 行名次 8、文案「上传你的 AI 代码」', lad['lastRank'].strip() == '8' and '上传你的 AI 代码' in lad['lastText'],
               lad['lastRank'] + ' | ' + lad['lastText'][:40])
         check('第 8 行按钮「上传代码」', (lad['btnText'] or '').strip() == '上传代码', lad['btnText'])
@@ -278,65 +301,98 @@ def main():
         check('继续对战恢复运行', True)
         page.locator('#btnStart').click()   # 再暂停，后面开天梯会自行接管
 
-        # ==================== 6. 天梯赛全流程（7 个种子 = 84 场） ====================
-        print('\n[6] 天梯赛（7 个种子 84 场，8x 速）', flush=True)
+        # ==================== 6. 天梯赛全流程（前 4 + 第 5 名：单人赛 10 场 + 混战 5 场） ====================
+        print('\n[6] 天梯赛（5 名：单人赛单循环 10 场 + 5 场混战，8x 速）', flush=True)
         n_bots = page.evaluate('() => window.TankStore.bots.length')
         check('天梯开赛前代码库 = 7 个种子', n_bots == 7, 'n=%d' % n_bots)
         base_games = page.evaluate('() => window.TankStore.bots.reduce((s, b) => s + b.wins + b.losses + b.draws, 0)')
+        base_elo = page.evaluate('() => { const m = {}; window.TankStore.bots.forEach(b => { m[b.id] = b.elo; }); return m; }')
+        base_top4 = page.evaluate('() => window.TankStore.sorted().slice(0, 4).map(b => b.name)')
+        base_rush = page.evaluate("() => { const b = window.TankStore.bots.find(x => x.id === 'sample-rush'); return { solo: b.soloScore, melee: b.meleeScore }; }")
         page.locator('.tab[data-tab="ladder"]').click()
         page.wait_for_timeout(120)
         t_lad = time.time()
         page.locator('.top-center #btnLadder').click()
         page.wait_for_function('() => window.__arena.ladder && window.__arena.ladder.active === true', timeout=5000)
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(150)
+        lad_info = page.evaluate("""() => { const l = window.__arena.ladder; return {
+            names: l.bots.map(b => b.name), n: l.bots.length, total: l.total,
+            solo: l.games.filter(g => g.kind === 'solo').length,
+            melee: l.games.filter(g => g.kind === 'melee').length,
+            banner: document.querySelector('#ladderBanner').innerText,
+            text: document.querySelector('#ladderText').innerText
+        }; }""")
+        check('天梯赛参赛 5 名 = 当前前 4 名 + 第 5 名（无自建 AI 时按排名补足）',
+              lad_info['n'] == 5 and lad_info['names'][:4] == base_top4 and lad_info['names'][4] == '幽灵·绕后', lad_info['names'])
+        check('赛程 = 单人赛单循环 10 场 + 混战 5 场（共 15 场）',
+              lad_info['solo'] == 10 and lad_info['melee'] == 5 and lad_info['total'] == 15, lad_info)
         check('天梯赛开始后阵容操作被锁定',
               page.locator('#btnAddTank').is_disabled() and
               page.locator('#rosterList .roster-item button[data-act="edit"]').first.is_disabled())
         check('停止按钮可见', page.locator('#btnLadderStop').is_visible())
-        check('天梯赛横幅显示 VS', 'VS' in page.locator('#ladderBanner').inner_text(),
-              page.locator('#ladderBanner').inner_text().replace('\n', ' ')[:60])
+        check('首场横幅显示单人赛 VS', '单人赛 1/10' in lad_info['banner'] and 'VS' in lad_info['banner'],
+              lad_info['banner'].replace('\n', ' ')[:60])
         check('进度条可见', page.locator('#ladderProgress').is_visible())
         shot(page, 'online_06_ladder_running.png', full=True)
-        page.wait_for_function('() => window.__arena.ladder && window.__arena.ladder.active === false', timeout=480000)
+        page.wait_for_function('() => window.__arena.ladder && window.__arena.ladder.active === false', timeout=240000)
         lad_secs = time.time() - t_lad
-        print('  天梯赛 84 场耗时 %.1fs' % lad_secs, flush=True)
+        print('  天梯赛 15 场耗时 %.1fs' % lad_secs, flush=True)
         played = page.evaluate('() => window.TankStore.bots.filter(b => b.wins + b.losses + b.draws > 0).length')
         games = page.evaluate('() => window.TankStore.bots.reduce((s, b) => s + b.wins + b.losses + b.draws, 0)')
-        check('天梯赛全部 7 个 AI 完赛', played == 7, 'played=%d' % played)
-        # 种子自带基准战绩（168 场基准赛的累计），所以看本次新增场次
-        check('本次新增场次 = 2 * n * (n-1) = 84（双循环）', games - base_games == 2 * 7 * 6,
+        check('天梯赛全部 7 个 AI 都有战绩（5 名参赛 + 2 名种子基准）', played == 7, 'played=%d' % played)
+        # 种子自带基准战绩（168 场基准赛的累计），所以看本次新增场次：单人赛单循环 10 场 = 2 × C(5,2) 条胜负记录
+        check('本次新增单人赛场次 = 2 × C(5,2) = 20（单循环 10 场）', games - base_games == 20,
               'delta=%d (base=%d, now=%d)' % (games - base_games, base_games, games))
         check('结束后阵容解锁', not page.locator('#btnAddTank').is_disabled())
-        check('ELO 已变化（非全 1200）', page.evaluate('() => window.TankStore.bots.some(b => Math.abs(b.elo - 1200) > 0.5)'))
+        changed_elo = page.evaluate("""(base) => window.TankStore.bots.filter(b => base[b.id] !== undefined && Math.abs(b.elo - base[b.id]) > 0.05).map(b => b.name)""", base_elo)
+        check('单人赛同时结算了 ELO（5 名参赛者都有变化）', len(changed_elo) == 5, changed_elo)
         sm = page.evaluate("""() => {
-          const s = window.TankStore.sorted().slice(0, 7).map(b => ({ name: b.name, elo: Math.round(b.elo * 10) / 10, w: b.wins, d: b.draws, l: b.losses }));
+          const sorted = window.TankStore.sorted();
+          const s = sorted.slice(0, 7).map(b => ({ name: b.name, solo: b.soloScore, melee: b.meleeScore, total: window.TankStore.totalScore(b) }));
           const trs = Array.from(document.querySelectorAll('#ladderBody tr'));
           return { s, rows: trs.length, upload: trs.filter(t => t.classList.contains('ladder-upload-row')).length,
                    lastUpload: trs[trs.length - 1].classList.contains('ladder-upload-row'),
                    ranks: Array.from(document.querySelectorAll('#ladderBody tr:not(.ladder-upload-row) .rank')).map(e => e.textContent.trim()),
+                   cells: Array.from(document.querySelectorAll('#ladderBody tr:not(.ladder-upload-row)')).map(tr => Array.from(tr.querySelectorAll('td')).slice(3, 6).map(td => td.textContent.trim())),
                    banner: document.querySelector('#ladderBanner').classList.contains('hidden') };
         }""")
-        print('  天梯前 7：' + ' | '.join('%s %.1f (%d-%d-%d)' % (x['name'], x['elo'], x['w'], x['d'], x['l']) for x in sm['s']), flush=True)
+        print('  天梯前 7：' + ' | '.join('%s 单人%.1f 混战%.1f 总%.1f' % (x['name'], x['solo'], x['melee'], x['total']) for x in sm['s']), flush=True)
         check('天梯榜赛后仍为 7 名 + 第 8 行上传位', sm['rows'] == 8 and sm['upload'] == 1 and sm['lastUpload'] and sm['ranks'] == [str(i) for i in range(1, 8)], sm['rows'])
-        check('天梯 ELO 排名与 ELO 降序一致', all(sm['s'][i]['elo'] >= sm['s'][i + 1]['elo'] for i in range(6)))
+        check('天梯榜按总分降序排列', all(sm['s'][i]['total'] >= sm['s'][i + 1]['total'] for i in range(6)), [x['total'] for x in sm['s']])
+        check('榜单三列（单人赛/混战/总分）与数据逐项一致',
+              all(abs(float(sm['cells'][i][0]) - sm['s'][i]['solo']) < 1e-9 and
+                  abs(float(sm['cells'][i][1]) - sm['s'][i]['melee']) < 1e-9 and
+                  abs(float(sm['cells'][i][2]) - sm['s'][i]['total']) < 1e-9 for i in range(7)), sm['cells'][:3])
+        # 参赛 5 名的得分只能取规则允许的离散值：单人赛 12.5 步进（4 场，胜 1 / 平 0.5）；混战 2 步进（5 场，每场 5/4/3/2/1，并列取平均）
+        sv = page.evaluate("""() => { const ids = window.__arena.ladder.bots.map(b => b.id);
+            return window.TankStore.bots.filter(b => ids.indexOf(b.id) >= 0).map(b => ({ name: b.name, solo: b.soloScore, melee: b.meleeScore, total: window.TankStore.totalScore(b) })); }""")
+        total_ok = True
+        for x in sv:
+            want = float(Decimal(str((x['solo'] + x['melee']) / 2)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP))
+            total_ok = total_ok and abs(want - x['total']) < 1e-9
+        check('参赛 5 名得分取值合法（单人赛 12.5 步进、混战 2 步进、总分 = 两科均值）',
+              len(sv) == 5 and all(abs(x['solo'] * 8 - round(x['solo'] * 8)) < 1e-6 and
+                                   abs(x['melee'] / 2 - round(x['melee'] / 2)) < 1e-6 for x in sv) and total_ok, sv)
+        check('未参赛的种子（莽夫·冲锋）基准得分保持不变',
+              page.evaluate("() => { const b = window.TankStore.bots.find(x => x.id === 'sample-rush'); return { solo: b.soloScore, melee: b.meleeScore }; }") == base_rush, base_rush)
         rp_lad = page.evaluate("""() => {
           const L = window.TankReplay.list;
           return { n: L.length, modes: L.map(e => e.mode), n0: L[0] ? L[0].tanks.length : 0, max: window.TankReplay.MAX_ITEMS };
         }""")
-        check('回放列表上限 6 条、最新为天梯赛 1v1', rp_lad['n'] == 6 and rp_lad['modes'][0] == 'ladder' and rp_lad['n0'] == 2, rp_lad)
+        check('回放列表上限 6 条、最新为天梯赛混战（5 辆）', rp_lad['n'] == 6 and rp_lad['modes'][0] == 'ladder' and rp_lad['n0'] == 5, rp_lad)
         check('天梯完赛后进度条满格', page.locator('#ladderBar').evaluate("e => parseFloat(e.style.width)") >= 99.9)
         gate(page)
         shot(page, 'online_07_ladder_done.png', full=True)
 
-        # 回放最近一场（天梯赛）—— 走控制栏按钮
+        # 回放最近一场（天梯赛混战）—— 走控制栏按钮
         page.locator('#btnReplay').click()
         page.wait_for_selector('#replayModal:not(.hidden)', timeout=5000)
         rt2 = page.locator('#replayTitle').inner_text()
         rs2 = page.locator('#replaySub').inner_text()
-        check('控制栏「上场回顾」打开最近一场（天梯赛）', '天梯赛' in rt2 and '2 辆混战' in rs2, rt2 + ' | ' + rs2)
+        check('控制栏「上场回顾」打开最近一场（天梯赛混战）', '天梯赛' in rt2 and '5 辆混战' in rs2, rt2 + ' | ' + rs2)
         check('回放历史 chip 6 条（天梯/热身混排）', page.locator('#replayHistory .rp-chip').count() == 6)
-        check('天梯回放结果条 2 辆', page.locator('#replayResult .rp-res-item').count() == 2)
-        # 历史 chip 切到最旧一条（84 场天梯后 6 条已全被天梯赛占满，最旧一条也是天梯赛）
+        check('天梯回放结果条 5 辆', page.locator('#replayResult .rp-res-item').count() == 5)
+        # 历史 chip 切到最旧一条（15 场天梯后 6 条已全被天梯赛占满，最旧一条也是天梯赛）
         old_id = page.evaluate('() => { const L = window.TankReplay.list; return L[L.length - 1].id; }')
         page.locator('#replayHistory .rp-chip').last.click()
         page.wait_for_timeout(150)
@@ -386,6 +442,11 @@ def main():
         }""")
         check('上传后榜单仍只有 7 个排名 + 第 8 上传位', lad2['rows'] == 8 and lad2['upload'] == 1 and lad2['lastUpload'] and lad2['ranks'] == [str(i) for i in range(1, 8)], lad2)
         check('「我的」高亮与是否进前 7 一致', lad2['mine'] == (1 if lad2['inTop'] else 0), lad2)
+        claim2 = page.locator('#ladderBody tr.ladder-upload-row .t-sub').inner_text()
+        check('第 8 行提示新 AI 当前第 8 名（尚未参赛）且未写入任何分数',
+              'E2E-挑战者' in claim2 and '第 8 名' in claim2 and '尚未参赛' in claim2, claim2)
+        check('新保存的 AI 天梯得分字段为空（soloScore/meleeScore = null）',
+              page.evaluate("() => { const b = window.TankStore.bots.find(x => x.name === 'E2E-挑战者'); return b.soloScore === null && b.meleeScore === null && window.TankStore.totalScore(b) === null; }"))
         page.locator('.tab[data-tab="library"]').click()
         page.wait_for_timeout(100)
         names = page.locator('#libraryGrid .bot-name').all_inner_texts()
@@ -436,17 +497,19 @@ def main():
           return {
             n: window.TankStore.bots.length, found: !!b,
             rank: b ? sorted.indexOf(b) + 1 : -1, mine: b ? window.TankStore.isMine(b.id) : false,
-            elo: b ? b.elo : 0, builtin: b ? b.builtin : null,
+            solo: b ? b.soloScore : 'x', melee: b ? b.meleeScore : 'x',
+            total: b ? window.TankStore.totalScore(b) : 'x', builtin: b ? b.builtin : null,
             ladderMine: document.querySelectorAll('#ladderBody tr.mine').length,
-            ladderText: document.querySelector('#ladderBody').textContent.indexOf('旋转炮台') >= 0,
+            claim: (document.querySelector('#ladderBody tr.ladder-upload-row .t-sub') || {}).textContent || '',
             tab: document.querySelector('.tab.active').dataset.tab
           };
         }""")
-        check('新添加的坦克默认入库并进入天梯排行（非内置、初始 1200、在前 7）',
+        check('新添加的坦克默认入库：非内置、暂无天梯成绩、排第 8 席',
               added['n'] == 9 and added['found'] and added['mine'] and added['builtin'] is False and
-              abs(added['elo'] - 1200) < 1e-6 and 1 <= added['rank'] <= 7, added)
-        check('天梯榜出现新坦克且带「我的」高亮、面板默认停在天梯排行',
-              added['ladderText'] and added['ladderMine'] >= 1 and added['tab'] == 'ladder', added)
+              added['solo'] is None and added['melee'] is None and added['total'] is None and added['rank'] >= 8, added)
+        check('天梯第 8 行提示你的 AI 第 8 名（尚未参赛）、面板默认停在天梯排行',
+              '旋转炮台' in added['claim'] and '第 8 名' in added['claim'] and '尚未参赛' in added['claim'] and
+              added['tab'] == 'ladder', added)
         page.locator('#btnAddTank').click()
         page.wait_for_selector('#editorModal:not(.hidden)')
         page.select_option('#modalPreset', 'sample-ghost')
@@ -460,8 +523,7 @@ def main():
         check('应用内置示例（同名同代码）不重复入库', page.evaluate('() => window.TankStore.bots.length') == 9,
               page.evaluate('() => window.TankStore.bots.length'))
 
-        # 开始天梯赛：自动 = 当前 TOP 7 + 添加的坦克；页面保持原视口不跳到底部
-        page.evaluate("() => { window.TankStore.bots.find(b => b.name === '旋转炮台').elo = 860; }")
+        # 开始天梯赛：参赛 = 当前前 4 名 + 新建的坦克（旋转炮台）；页面保持原视口不跳到底部
         page.evaluate("() => window.scrollTo(0, 0)")
         page.wait_for_timeout(150)
         y_before = page.evaluate("() => ({ y: window.scrollY, ih: window.innerHeight, sh: document.documentElement.scrollHeight })")
@@ -472,15 +534,19 @@ def main():
           y: window.scrollY, tab: document.querySelector('.tab.active').dataset.tab,
           names: window.__arena.ladder.bots.map(b => b.name), n: window.__arena.ladder.bots.length,
           total: window.__arena.ladder.total,
-          top7: window.TankStore.sorted().slice(0, 7).map(b => b.name)
+          solo: window.__arena.ladder.games.filter(g => g.kind === 'solo').length,
+          melee: window.__arena.ladder.games.filter(g => g.kind === 'melee').length,
+          top4: window.TankStore.sorted().slice(0, 4).map(b => b.name)
         })""")
         check('开天梯赛后页面保持原位（不滚到底部）', lad_n['y'] == y_before['y'] and lad_n['y'] == 0, '%s -> %s' % (y_before, lad_n['y']))
-        check('天梯赛自动加入前 7 名 + 添加的坦克（8 辆、56 场）',
-              lad_n['n'] == 8 and lad_n['total'] == 56 and '旋转炮台' in lad_n['names'] and
-              all(nm in lad_n['names'] for nm in lad_n['top7']), lad_n)
+        check('天梯赛自动加入前 4 名 + 你新建的坦克（5 名：单人赛 10 场 + 混战 5 场）',
+              lad_n['n'] == 5 and lad_n['total'] == 15 and lad_n['solo'] == 10 and lad_n['melee'] == 5 and
+              lad_n['names'][:4] == lad_n['top4'] and lad_n['names'][4] == '旋转炮台', lad_n)
         page.locator('#btnLadderStop').click()
         page.wait_for_function("() => window.__arena.ladder && window.__arena.ladder.active === false", timeout=90000)
         page.wait_for_timeout(300)
+        check('中途停止：本轮成绩不写入天梯（旋转炮台仍为未赛）',
+              page.evaluate("() => { const b = window.TankStore.bots.find(x => x.name === '旋转炮台'); return b.soloScore === null && b.meleeScore === null; }"))
 
         # 从代码库快速添加 + 移除
         lib_opts = page.locator('#addFromLib option').count()
