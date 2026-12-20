@@ -23,7 +23,7 @@ with sync_playwright() as p:
     page = browser.new_page(viewport={'width': 1440, 'height': 960})
     errs = []
     page.on('pageerror', lambda e: errs.append(str(e)))
-    page.goto(BASE + '/', wait_until='load')
+    page.goto(BASE + '/?api=same', wait_until='load')
     page.wait_for_function("() => window.__arena && window.__arena.state && window.__arena.running", timeout=8000)
     page.evaluate("() => document.querySelector('#speedSeg button[data-speed=\"8\"]').click()")
     page.wait_for_timeout(600)
@@ -46,9 +46,22 @@ with sync_playwright() as p:
     page.wait_for_function("() => document.querySelector('#modalStatus').textContent.indexOf('已保存') >= 0", timeout=8000)
     saved = [b for b in api_state()['bots'] if b['name'] == '云端AI·E2E']
     check('保存的 AI 已写入服务器', len(saved) == 1 and saved[0]['elo'] == 1200, saved and saved[0]['id'])
+    check('上传的 AI 被记为「我的」', page.evaluate("(id) => window.TankStore.isMine(id)", saved[0]['id']) is True)
     page.click('#modalCancel')
     page.wait_for_timeout(300)
     page.screenshot(path='tests/shots/14_remote_library.png')
+
+    # 另一个访客（全新浏览器上下文）能看到同一个 AI，但不会被标成「我的」
+    ctx2 = browser.new_context(viewport={'width': 1440, 'height': 960})
+    p2 = ctx2.new_page()
+    p2.goto(BASE + '/?api=same', wait_until='load')
+    p2.wait_for_function("() => window.__arena && window.__arena.state && window.__arena.running", timeout=8000)
+    p2.click('.tab[data-tab="library"]')
+    card2 = p2.locator('#libraryGrid .bot-card', has_text='云端AI·E2E').first
+    check('第二个访客看到共享代码库里的 AI', card2.count() == 1)
+    check('第二个访客看到的是「玩家」而非「我的」', '玩家' in card2.inner_text() and '我的' not in card2.inner_text(), card2.inner_text().replace('\n', ' ')[:60])
+    check('第二个访客 isMine=false', p2.evaluate("(id) => window.TankStore.isMine(id)", saved[0]['id']) is False)
+    ctx2.close()
 
     # 刷新页面后仍然存在（来自服务器）
     page.reload(wait_until='load')
@@ -64,6 +77,9 @@ with sync_playwright() as p:
     before = {b['id']: b['elo'] for b in api_state()['bots']}
     page.click('#btnLadder')
     page.wait_for_function("() => window.__arena.ladder && window.__arena.ladder.done >= 2", timeout=60000)
+    lad_info = page.evaluate("() => ({ n: window.__arena.ladder.bots.length, total: window.__arena.ladder.total, names: window.__arena.ladder.bots.map(b => b.name) })")
+    check('共享模式天梯赛 = 当前 TOP7 + 我的 AI（≤8 辆，双循环，我的 AI 在列）',
+          lad_info['n'] == 7 and lad_info['total'] == 42 and '云端AI·E2E' in lad_info['names'], lad_info)
     page.click('#btnLadderStop')
     page.wait_for_function("() => window.__arena.ladder && !window.__arena.ladder.active", timeout=60000)
     page.wait_for_timeout(500)

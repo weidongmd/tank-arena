@@ -6,6 +6,7 @@
 
 **在线版（GitHub Pages 静态托管，纯前端、零构建、零依赖）新玩法：**
 
+- **全场共享一张实时天梯**：在线版通过 `<meta name="tank-api-base">` 指向共享后端（`server.js`，本仓库用 WorkBuddy 站点托管发布）。所有访客的代码库、ELO、每场赛果都写回同一份 `state.json`，榜单约每 8 秒自动同步；右上角胶囊显示「云端联机」。想临时回到单机版，在地址后加 `?local=1`。
 - **天梯排行榜固定「TOP 7 + 第 8 席」**：前 7 行是 ELO 最高的 7 个 AI，第 8 行永远留给访客上传自己的新代码（点整行 / 「上传代码」打开弹窗，保存到代码库后点顶部「开始天梯赛」挑战前 7）。
 - **「开始天梯赛」固定在页面最上方正中间**（顶栏中间的主按钮），随时一键开赛。
 - **「热身测试」**（原「快速对战」）：用当前右侧阵容开一场不计积分的混战，练阵容、看战报。
@@ -35,7 +36,7 @@ git push -u origin main
 
 然后仓库 **Settings → Pages → Build and deployment**：Source 选 `Deploy from a branch`，Branch 选 `main` / `/ (root)`，保存后等 1–2 分钟访问 `https://<你的用户名>.github.io/<仓库名>/`。
 
-站点没有 `/api/state` 时前端自动使用本地模式（右上角胶囊显示「本地模式」）；每个访客的代码库 / ELO / 回放都保存在自己的浏览器里，天梯榜每个浏览器打开都是「TOP 7 + 第 8 席」。
+站点没有可用后端时前端自动使用本地模式（右上角胶囊显示「本地模式」）；每个访客的代码库 / ELO / 回放都保存在自己的浏览器里。要让所有人共享同一张实时天梯，见方式 C：把 `server.js` 发到一个公网地址，再把该地址填进 `index.html` 的 `<meta name="tank-api-base" content="https://…/api/">`（托管后端要求 sharecode 的，再填 `<meta name="tank-api-sharecode">`），`server.js` 已内置 CORS，GitHub Pages 等纯静态站可以直接跨域调用。
 
 本地预览可以：
 
@@ -44,7 +45,7 @@ python -m http.server 8123
 # 打开 http://localhost:8123
 ```
 
-### 方式 C：云端联机（共享代码库 + 排行榜，可选）
+### 方式 C：共享后端（所有人共享代码库 + 实时天梯）
 
 需要 Node.js 18+，**没有任何 npm 依赖**：
 
@@ -52,9 +53,16 @@ python -m http.server 8123
 node server.js                          # http://localhost:8787
 PORT=9000 node server.js                # 换端口
 ADMIN_TOKEN=my-secret node server.js    # 允许用令牌删除代码库里的 AI
+DATA_FILE=/path/state.json node server.js   # 指定数据文件
+ALLOW_ORIGIN=https://user.github.io node server.js   # CORS 允许的来源（默认 *）
 ```
 
-前端打开页面时探测到 `/api/state` 可用，会自动切到「云端联机」模式（右上角胶囊会变蓝）：代码库与 ELO 存在服务器的 `data/state.json`，所有访问者看到同一份排行榜、可以互相提交 AI。放公网建议前面加一层 Nginx / Caddy 反代并启用 HTTPS（对局用的 Web Worker 与 `fetch` 都是同源，无需额外配置 CORS）。
+前端探测到 `/api/state` 可用会自动切到「云端联机」模式（右上角胶囊变蓝）：代码库与 ELO 存在服务器的 `data/state.json`，所有访问者看到同一份排行榜；内置 7 个种子 AI 以基准 ELO / 战绩作为初始榜；每场天梯赛的赛果实时写回（每辆每场胜 1 / 平 0.5 / 负 0 结算 ELO，K=32）。共享模式下：
+
+- **天梯赛 = 你的 AI 挑战当前 TOP 7**：参与者取当前 TOP 7 + 本机你的最强 AI（若已在前 7 则不重复加），最多 8 辆、双循环（7 辆 42 场 / 8 辆 56 场），不会再随代码库变大而无限变长；
+- **「我的」只认本机上传过的 AI**（localStorage `tank_arena_mine_v1`），别人的 AI 显示「玩家」且不可弹窗编辑；
+- 页面可见时每 8 秒自动拉取一次 `/api/state` 刷新榜单（天梯赛进行中不打断）；
+- 调试 / 测试：`?local=1` 强制本地模式；`?api=same` 忽略 meta 改用同源 `api/`；`?api=https://host/api/` 指定别的后端。
 
 ---
 
@@ -176,10 +184,10 @@ node tests/sim.js                                   # 引擎 / 地图 / 示例 A
 node tests/league_sim.js                            # 7 个种子固定 seed 基准赛（168 场）→ 排名 / 基准 ELO / SEED_JSON（可复现）
 node tests/replay_test.js                           # 回放编解码 + 逐帧确定性重放校验
 python -m http.server 8123                          # 另开一个终端（静态站）
-python tests/e2e.py                                 # 在线版端到端（需 Playwright + Chromium；含 84 场天梯赛，约 3–5 分钟）
-PORT=8788 ADMIN_TOKEN=test-admin node server.js     # 另开一个终端（可选：云端联机）
-python tests/server_test.py                         # 服务端接口测试
-python tests/e2e_remote.py                          # 云端联机模式端到端
+python tests/e2e.py                                 # 在线版端到端（自动带 ?local=1 强制本地模式；117 项，约 80 秒）
+PORT=8793 ADMIN_TOKEN=test-admin node server.js     # 另开一个终端（共享后端测试）
+python tests/server_test.py http://127.0.0.1:8793   # 服务端接口测试（含 CORS 冒烟）
+python tests/e2e_remote.py http://127.0.0.1:8793    # 共享模式端到端（两访客隔离、TOP7+我的 AI、ELO 写回）
 ```
 
 ---
@@ -188,7 +196,7 @@ python tests/e2e_remote.py                          # 云端联机模式端到�
 
 - **对局在访问者的浏览器里运行**：每个 AI 一个 Web Worker，屏蔽了网络 API，单帧超时会被强制终止并判负。用来和朋友玩、做娱乐性比赛足够了。
 - **Web Worker 不是严格的安全沙箱**：恶意代码仍可能占用 CPU / 内存，或触碰同源存储。如果要做面向陌生人的公共赛事（尤其涉及奖品），请把对局与判分搬到**服务端沙箱**（容器 / isolate / 受限 JS 解释器）里执行，前端只做观战与展示。
-- **GitHub Pages（纯静态）下天梯榜是「每人一份」**：ELO、代码库、回放都存访客自己的 localStorage，互相不共享；「TOP 7 + 第 8 席」是这个浏览器里的榜单。想要所有人共享同一份天梯，需要配 `server.js` 云端模式或自建后端。
+- **GitHub Pages 静态托管 + 共享后端 = 全场同一张实时天梯**：在线版页面里的 `tank-api-base` meta 指向托管的 `server.js`（跨域 + CORS），所有访客的代码库 / ELO / 赛果都写到同一份 `data/state.json`，约每 8 秒同步；加 `?local=1` 可切回「每人一份」的单机模式。不配后端时退化为每人一份的 localStorage 榜单。
 - **回放里的 AI 代码不会被执行**：回放只按录好的操作驱动引擎，可以放心分享回放 JSON。
 - **云端模式的赛果由浏览器上报**：`POST /api/matches` 没有鉴权，适合玩，不适合严肃排名。服务端只在「同作者 + 同 id」时允许覆盖自己的 AI（轻量防误改，不是严格鉴权）；删除需要 `ADMIN_TOKEN`。建议公网部署时：加 HTTPS、Nginx 限流、定期备份 `data/state.json`、按需加 `ADMIN_TOKEN`。
 

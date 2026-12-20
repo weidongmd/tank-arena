@@ -5,6 +5,8 @@
  *   node server.js                 启动在 http://localhost:8787
  *   PORT=9000 node server.js       换端口
  *   ADMIN_TOKEN=secret node server.js   允许通过 X-Admin-Token 删除代码库里的 AI
+ *   DATA_FILE=/path/state.json node server.js   指定数据文件（默认 ./data/state.json）
+ *   ALLOW_ORIGIN=https://a.example node server.js   CORS 允许的来源（默认 *）
  *
  * 提供：
  *   - 静态站点（index.html / css / js）
@@ -13,6 +15,7 @@
  *   - POST /api/matches        上报对局并结算 ELO：{ a, b, scoreA }
  *   - DEL  /api/bots/:id       管理员删除（需要 X-Admin-Token）
  * 数据保存在 data/state.json；前端检测到 /api/state 可用会自动切换到「云端联机」模式。
+ * 已开启 CORS：GitHub Pages 等纯静态前端可跨域调用本服务的 /api/*。
  * 注意：对局仍在访问者浏览器里运行，赛果由浏览器上报，适合娱乐性赛事，不适合严肃排名。
  */
 'use strict';
@@ -24,10 +27,11 @@ const crypto = require('crypto');
 
 const ROOT = __dirname;
 const DATA_DIR = path.join(ROOT, 'data');
-const DATA_FILE = path.join(DATA_DIR, 'state.json');
+const DATA_FILE = process.env.DATA_FILE || path.join(DATA_DIR, 'state.json');
 const PORT = Number(process.env.PORT) || 8787;
 const HOST = process.env.HOST || '0.0.0.0';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
+const ALLOW_ORIGIN = process.env.ALLOW_ORIGIN || '*';
 
 const K_FACTOR = 32;
 const INIT_ELO = 1200;
@@ -64,9 +68,13 @@ let data = { bots: [], updatedAt: 0 };
 
 function seedBots() {
   return SampleBots.map(function (b) {
+    var rec = b.record || {};
     return {
-      id: b.id, name: b.name, author: b.author || '内置示例', tag: b.tag || '', code: b.code,
-      builtin: true, elo: INIT_ELO, wins: 0, losses: 0, draws: 0, createdAt: 0
+      id: b.id, name: b.name, author: b.author || '系统 AI', tag: b.tag || '', code: b.code,
+      builtin: true,
+      elo: Number(b.elo) || INIT_ELO,
+      wins: Number(rec.w) || 0, draws: Number(rec.d) || 0, losses: Number(rec.l) || 0,
+      createdAt: 0
     };
   });
 }
@@ -82,14 +90,20 @@ function loadData() {
   }
   let changed = false;
   seedBots().forEach(function (b) {
-    if (!data.bots.some(function (x) { return x.id === b.id; })) { data.bots.push(b); changed = true; }
+    const cur = data.bots.filter(function (x) { return x.id === b.id; })[0];
+    if (!cur) { data.bots.push(b); changed = true; return; }
+    // 内置 AI 的代码/名字随版本升级（保留服务器上已累计的 ELO 与战绩）
+    if (cur.code !== b.code || cur.name !== b.name || cur.tag !== b.tag || cur.author !== b.author || !cur.builtin) {
+      cur.name = b.name; cur.tag = b.tag; cur.author = b.author; cur.code = b.code; cur.builtin = true;
+      changed = true;
+    }
   });
   if (changed) saveData();
 }
 
 function saveData() {
   data.updatedAt = Date.now();
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
   const tmp = DATA_FILE + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   fs.renameSync(tmp, DATA_FILE);
@@ -257,6 +271,17 @@ function serveStatic(req, res, url) {
 const server = http.createServer(function (req, res) {
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch (e) { return fail(res, 400, '非法请求'); }
+
+  // 跨域：GitHub Pages（或任意静态前端）可以直接 fetch 本服务的 /api/*
+  res.setHeader('Access-Control-Allow-Origin', ALLOW_ORIGIN);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Admin-Token');
+  res.setHeader('Access-Control-Max-Age', '86400');
+  if ((req.method || '').toUpperCase() === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
 
   if (url.pathname.indexOf('/api/') === 0) {
     handleApi(req, res, url).catch(function (err) {

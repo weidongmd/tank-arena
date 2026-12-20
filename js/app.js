@@ -172,6 +172,7 @@
     renderLibrary();
     renderRoster();
     resetBoard();
+    setupLiveSync();
     requestAnimationFrame(frameLoop);
 
     // 进页面自动开打一场，直接看到效果
@@ -196,8 +197,25 @@
     el.modePill.classList.toggle('remote', remote);
     el.modeText.textContent = remote ? '云端联机' : '本地模式';
     el.modePill.title = remote
-      ? '代码库与 ELO 保存在服务器 data/state.json，所有访问者共享同一份排行榜'
+      ? '共享云端：代码库与 ELO 存在公网服务器，所有访问者共享同一张实时天梯（约每 8 秒自动同步）'
       : '代码库与 ELO 保存在本浏览器的 localStorage（可在天梯页导出 / 导入 JSON）';
+  }
+
+  /* 共享模式：定时向服务器拉取最新代码库与 ELO（天梯赛进行中 / 页面不可见时跳过） */
+  var liveTimer = null;
+  function setupLiveSync() {
+    if (Store.mode !== 'remote') return;
+    var busy = false;
+    function tick() {
+      if (busy || document.hidden || isLadderLocked() || app.starting) return;
+      busy = true;
+      Store.refresh().then(function () {
+        renderLibrary();
+      }).catch(function () { /* 网络抖动时静默，下一轮再试 */ }).then(function () { busy = false; });
+    }
+    if (liveTimer) clearInterval(liveTimer);
+    liveTimer = setInterval(tick, 8000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
   }
 
   function setupTabs() {
@@ -1520,10 +1538,12 @@
     sorted.forEach(function (b) {
       var lines = b.code.split('\n').length;
       var preview = b.code.split('\n').slice(0, 3).join('\n');
-      html += '<article class="bot-card' + (b.builtin ? ' builtin' : '') + '">' +
+      var mine = !b.builtin && Store.isMine(b.id);
+      var canEdit = b.builtin || mine || Store.mode !== 'remote';
+      html += '<article class="bot-card' + (b.builtin ? ' builtin' : (mine ? ' mine' : '')) + '">' +
         '<div class="bot-card-head">' +
           '<div class="bot-title"><span class="bot-name">' + esc(b.name) + '</span>' +
-            (b.builtin ? '<span class="badge">内置</span>' : '<span class="badge mine">我的</span>') +
+            (b.builtin ? '<span class="badge">内置</span>' : (mine ? '<span class="badge mine">我的</span>' : '<span class="badge">玩家</span>')) +
             (b.tag ? '<span class="badge tag">' + esc(b.tag) + '</span>' : '') +
           '</div>' +
           '<div class="bot-elo">' + Math.round(b.elo) + '<small>ELO</small></div>' +
@@ -1532,7 +1552,7 @@
         '<pre class="bot-preview">' + esc(preview) + '</pre>' +
         '<div class="bot-actions">' +
           '<button class="btn tiny primary-line" data-act="add" data-id="' + esc(b.id) + '" type="button">加入对战</button>' +
-          '<button class="btn tiny ghost" data-act="edit" data-id="' + esc(b.id) + '" type="button">弹窗编辑</button>' +
+          (canEdit ? '<button class="btn tiny ghost" data-act="edit" data-id="' + esc(b.id) + '" type="button">弹窗编辑</button>' : '') +
           (canDelete && !b.builtin ? '<button class="btn tiny danger-line" data-act="delete" data-id="' + esc(b.id) + '" type="button">删除</button>' : '') +
         '</div>' +
       '</article>';
@@ -1548,7 +1568,7 @@
       var games = b.wins + b.draws + b.losses;
       var rate = games ? Math.round((b.wins + b.draws * 0.5) / games * 100) + '%' : '—';
       var canDelete = Store.mode === 'local' && !b.builtin;
-      var mine = !b.builtin;
+      var mine = !b.builtin && Store.isMine(b.id);
       html += '<tr class="' + (i === 0 && games ? 'top1' : '') + (mine ? ' mine' : '') + '">' +
         '<td class="col-rank"><span class="rank r' + (i + 1) + '">' + (i + 1) + '</span></td>' +
         '<td><div class="t-name">' + esc(b.name) + (mine ? ' <span class="badge mine">我的</span>' : '') + '</div><div class="t-sub">' + esc(b.tag || '自定义 AI') + '</div></td>' +
@@ -1564,15 +1584,13 @@
     });
 
     // 第 8 个位置：永远留给用户上传新代码（踢馆位）
-    var bestMine = null, bestRank = 0, onBoard = null;
-    for (var k = 0; k < rows.length; k++) {
-      if (rows[k].builtin) continue;
-      if (!bestMine) { bestMine = rows[k]; bestRank = k + 1; }
-      if (k < 7 && !onBoard) onBoard = { b: rows[k], rank: k + 1 };
-    }
+    var myRows = rows.filter(function (x) { return Store.isMine(x.id); });
+    var bestMine = myRows.length ? myRows[0] : null;
+    var bestRank = bestMine ? rows.indexOf(bestMine) + 1 : 0;
+    var onBoard = (bestMine && bestRank <= 7) ? { b: bestMine, rank: bestRank } : null;
     var claim;
     if (onBoard) claim = '你的「' + onBoard.b.name + '」已上榜第 ' + onBoard.rank + ' 名 · 可继续上传新代码把它挤下去';
-    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（ELO ' + bestMine.elo.toFixed(1) + '）· 再打天梯赛冲进前 7';
+    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（ELO ' + bestMine.elo.toFixed(1) + '）· 点顶部开始天梯赛冲进前 7';
     else claim = '粘贴你（或大模型）写的 think(state, memory) 代码，保存后点页面顶部「开始天梯赛」挑战前 7';
     html += '<tr class="ladder-upload-row" title="点击上传你的 AI 代码">' +
       '<td class="col-rank"><span class="rank r8">8</span></td>' +
@@ -1630,7 +1648,16 @@
     if (isLadderLocked()) return;
     if (app.starting) return;
     if (app.running) pauseMatch();
-    var bots = Store.bots.slice();
+    var bots;
+    if (Store.mode === 'remote') {
+      // 共享天梯：挑战者 = 当前 TOP 7（+ 本机你的最强 AI，若未在前 7），最多 8 辆
+      var ranked = Store.sorted();
+      bots = ranked.slice(0, 7);
+      var myBest = ranked.filter(function (b) { return Store.isMine(b.id); })[0] || null;
+      if (myBest && bots.indexOf(myBest) < 0) bots.push(myBest);
+    } else {
+      bots = Store.bots.slice();
+    }
     if (bots.length < 2) { toast('代码库里至少需要 2 个 AI 才能开赛', 'warn'); return; }
 
     var pairs = buildLadderPairs(bots);

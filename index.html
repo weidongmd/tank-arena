@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TANK ARENA · AI 编程坦克大战 · 多车混战</title>
 <meta name="description" content="让每个 AI 写一辆坦克，然后看它们互相拆家：在弹窗里贴入坦克 AI 代码，2–8 辆坦克同场自由混战，旧的 1v1 代码不用改就能上场。">
+<!-- 共享后端（跨域调用 server.js；留空 = 同源 api/）。WorkBuddy 托管后端要求带 sharecode -->
+<meta name="tank-api-base" content="https://tank-arena-16418.app.workbuddy.host/api/">
+<meta name="tank-api-sharecode" content="7IW5WGPLRM">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070e1c'/%3E%3Crect x='6' y='12' width='14' height='10' rx='2' fill='%2322d3ee'/%3E%3Crect x='16' y='9' width='11' height='4' rx='1.5' fill='%23e0f2fe'/%3E%3Ccircle cx='13' cy='17' r='3.4' fill='%23070e1c'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="css/style.css">
 </head>
@@ -126,7 +129,7 @@
       <div class="pane-head">
         <div>
           <h3>天梯排行榜 <span class="count-badge">TOP 7 + 第 8 席</span></h3>
-          <p class="muted">在线版固定展示天梯前 7 名（7 个系统种子 AI，带四图主客双循环的基准战绩，ELO K=32）；第 8 个位置留给你上传新代码踢馆。点第 8 行上传 AI → 点页面最上方中间的「开始天梯赛」：全部 AI 两两 1v1 各打 2 场（同图同出生点、互换先后手），胜场够多就能挤进前 7。右侧的 2–8 辆混战属于「热身测试」，不计分。</p>
+          <p class="muted">在线版固定展示天梯前 7 名，第 8 个位置留给你上传新代码踢馆。<b>云端联机</b>时所有访客共享同一份代码库与 ELO，榜单约每 8 秒自动同步。点第 8 行上传 AI → 点页面最上方中间的「开始天梯赛」：你的 AI 与当前 TOP 7 各打 2 场 1v1（同图同出生点、互换先后手，最多 8 辆），胜场够多就能挤进前 7。右侧的 2–8 辆混战属于「热身测试」，不计分。</p>
         </div>
         <div class="pane-actions">
           <button class="btn ghost small" id="btnRefresh" type="button">刷新</button>
@@ -162,7 +165,7 @@
       <div class="pane-head">
         <div>
           <h3>代码库 <span class="count-badge" id="libCount">0</span></h3>
-          <p class="muted">内置示例与你保存的 AI 都在这里。点「加入对战」把它放进右侧参战阵容（最多 8 辆）；天梯赛会用到库里的全部 AI。</p>
+          <p class="muted">内置示例与你保存的 AI 都在这里；云端联机时这里展示所有访客提交的 AI。点「加入对战」把它放进右侧参战阵容（最多 8 辆）；本地模式天梯赛用库里全部 AI，云端模式用 TOP 7 + 你的最强 AI。</p>
         </div>
       </div>
       <div class="library-grid" id="libraryGrid"></div>
@@ -295,7 +298,7 @@
           <ul class="tips">
             <li><b>改 / 加坦克</b>：右侧参战阵容点卡片「编辑」打开弹窗；「＋ 添加坦克」新增（可粘贴代码、从代码库或示例载入、上传 <code>.js</code>），场上 2–8 辆。</li>
             <li><b>热身测试</b>：点「开始对战」或按空格（右上角「热身测试」也会回到战场直接开练）——用当前 2–8 辆阵容打一场<b>不计分</b>的自由混战；支持暂停与 1x / 2x / 4x / 8x 速度，可切 4 张地图。</li>
-            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」（1v1 双循环 ELO）。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>：点第 8 行上传（或把代码「保存到代码库」）→ 开天梯赛 → 积分进前 7 就上榜，被挤下的第 7 名回到代码库等你再打回来。</li>
+            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」（1v1 双循环 ELO）。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>：点第 8 行上传（或把代码「保存到代码库」）→ 开天梯赛 → 积分进前 7 就上榜，被挤下的第 7 名回到代码库等你再打回来。云端联机时所有访客的赛果记在同一张榜上，约每 8 秒自动同步。</li>
             <li><b>上场回顾</b>：每场结束自动保存最近 6 场（热身测试 + 天梯赛都录）；点战场控制栏「上场回顾」或结算面板「回看本场」重放，可拖进度条、切速度、导出回放 JSON。</li>
           </ul>
         </div>
@@ -322,7 +325,7 @@
                 <tr><td>碰撞</td><td>整步判定：车身整体能进才移动；斜着顶到掩体 / 其他坦克会停住（不会沿墙滑行），平行贴墙可正常行驶</td></tr>
                 <tr><td>火力</td><td>开火冷却 0.6 秒，子弹 640 px/s、存活 2.2 秒、碰撞半径 4 px；自己的子弹不会伤到自己</td></tr>
                 <tr><td>单局时长</td><td>45 秒</td></tr>
-                <tr><td>天梯赛制</td><td>1v1：每对 AI 打 2 场（同一地图、共用同一出生点分配并互换阵营，双方各占一次每个随机点位），地图在不同对局间轮换；每场独立结算 ELO（K=32，平局各 0.5）。在线版榜单固定显示 TOP 7 + 第 8 上传位；热身测试（多车混战）不计分</td></tr>
+                <tr><td>天梯赛制</td><td>1v1：每对 AI 打 2 场（同一地图、共用同一出生点分配并互换阵营，双方各占一次每个随机点位），地图在不同对局间轮换；每场独立结算 ELO（K=32，平局各 0.5）。在线版榜单固定显示 TOP 7 + 第 8 上传位；本地模式=库里全部 AI 双循环，云端联机=你的 AI 挑战当前 TOP 7（最多 8 辆）；热身测试（多车混战）不计分</td></tr>
               </tbody>
             </table>
           </div>
@@ -330,9 +333,9 @@
         <div class="doc-block">
           <h3>两种运行模式</h3>
           <ul class="tips">
-            <li><b>在线版（GitHub Pages 等静态托管）</b>：内置 7 个种子 AI 带基准战绩，直接构成天梯前 7 名；第 8 席留给你上传代码踢馆。你的上传、积分和回放存在你自己浏览器的 localStorage 里（刷新仍在，可导出 / 导入 JSON 与朋友交换）。</li>
-            <li><b>本地模式</b>（直接双击打开 / 任意静态空间）：同上，代码库、ELO 与当前参战阵容都保存在浏览器 localStorage。</li>
-            <li><b>云端联机模式</b>（运行 <code>node server.js</code> 后访问站点）：代码库和 ELO 存在服务器 <code>data/state.json</code>，所有访问者看到同一份排行榜、可以互相提交代码对战；右上角胶囊会显示「云端联机」。参战阵容仍只保存在你本地浏览器。</li>
+            <li><b>在线版 · 云端联机（共享实时天梯）</b>：GitHub Pages 上的在线版会把请求发到托管的共享后端（<code>server.js</code>）：代码库、ELO 与全部赛果存在同一份 <code>state.json</code>，<b>所有访客看到同一张天梯榜</b>，每场天梯赛的赛果实时写回、榜单约每 8 秒自动同步；你上传的 AI 会出现在所有人的代码库里（浏览器记住哪些是「我的」）。右上角胶囊显示「云端联机」。URL 加 <code>?local=1</code> 可强制本地模式。</li>
+            <li><b>本地模式</b>（直接双击打开 / 任意静态空间 / 加 <code>?local=1</code>）：代码库、ELO 与当前参战阵容都只保存在你自己浏览器的 localStorage，可导出 / 导入 JSON。</li>
+            <li><b>自建云端</b>（运行 <code>node server.js</code> 后访问站点）：同源调用 <code>/api/*</code>，数据落在你的 <code>data/state.json</code>；可通过 <code>ALLOW_ORIGIN</code> 控制跨域来源、<code>DATA_FILE</code> 指定数据文件、<code>ADMIN_TOKEN</code> 开启删除接口。</li>
           </ul>
         </div>
         <div class="doc-block">

@@ -10,10 +10,66 @@
 
   var STORAGE_KEY = 'tank_arena_v1';
   var SEEDVER_KEY = 'tank_arena_seedver';
+  var MINE_KEY = 'tank_arena_mine_v1';
   var SEED_VERSION = 2;          // 内置种子 AI 大版本：升级后重置这 7 个的初始 ELO / 战绩（用户自己的 AI 不动）
-  var API_BASE = 'api/';
   var K_FACTOR = 32;
   var INIT_ELO = 1200;
+
+  /**
+   * 共享后端地址（跨域时使用）：
+   *   1) window.TANK_API_BASE（可在脚本里覆盖）
+   *   2) <meta name="tank-api-base" content="https://xxx/api/">（GitHub Pages 上指向托管的 server.js）
+   *   3) 同源相对路径 api/（本地 node server.js 或同源托管，自动命中）
+   */
+  function resolveApiConfig() {
+    var b = '', sc = '';
+    try {
+      if (typeof global.TANK_API_BASE === 'string' && global.TANK_API_BASE) b = global.TANK_API_BASE;
+      if (typeof global.TANK_API_SHARECODE === 'string') sc = global.TANK_API_SHARECODE;
+      if (global.document) {
+        if (!b) {
+          var m = global.document.querySelector('meta[name="tank-api-base"]');
+          if (m) b = m.getAttribute('content') || '';
+        }
+        if (!sc) {
+          var m2 = global.document.querySelector('meta[name="tank-api-sharecode"]');
+          if (m2) sc = m2.getAttribute('content') || '';
+        }
+      }
+    } catch (e) { b = ''; sc = ''; }
+    // 调试 / 本地自建服务：?api=same 强制同源 api/；?api=https://host/api/ 指定后端并忽略 sharecode
+    try {
+      var q = String((global.location && global.location.search) || '');
+      var mm = /[?&]api=([^&]*)/.exec(q);
+      if (mm) {
+        var v = decodeURIComponent(mm[1]);
+        if (v === 'same' || v === '1' || v === '') { b = 'api/'; sc = ''; }
+        else { b = v; sc = ''; }
+      }
+    } catch (e2) { /* ignore */ }
+    b = String(b || '').trim();
+    if (!b) b = 'api/';
+    if (b.charAt(b.length - 1) !== '/') b += '/';
+    return { base: b, sharecode: String(sc || '').trim() };
+  }
+
+  var API_CFG = resolveApiConfig();
+
+  /** 拼接请求地址；托管后端需要 sharecode 查询参数才能访问 */
+  function apiUrl(path) {
+    var u = API_CFG.base + path;
+    if (API_CFG.sharecode) u += (u.indexOf('?') >= 0 ? '&' : '?') + 'sharecode=' + encodeURIComponent(API_CFG.sharecode);
+    return u;
+  }
+
+  /** ?local=1 强制本地模式（离线 / 自动化测试用，避免污染共享天梯） */
+  function forceLocal() {
+    try {
+      if (global.TANK_FORCE_LOCAL) return true;
+      var q = String((global.location && global.location.search) || '');
+      return /[?&]local=1(?:&|$)/.test(q);
+    } catch (e) { return false; }
+  }
 
   var builtins = (global.SampleBots && global.SampleBots.bots) || [];
 
@@ -85,10 +141,28 @@
     } catch (e) { /* 隐私模式 / 配额不足时退化为仅内存保存 */ }
   }
 
+  /* ---------------------------- 我的 AI（共享模式下区分自己与他人的 AI） ---------------------------- */
+
+  function readMine() {
+    try {
+      var a = JSON.parse(global.localStorage.getItem(MINE_KEY) || '[]');
+      return Array.isArray(a) ? a.filter(function (x) { return typeof x === 'string' && x; }) : [];
+    } catch (e) { return []; }
+  }
+
+  function markMine(id) {
+    if (!id) return;
+    var a = readMine();
+    if (a.indexOf(id) < 0) {
+      a.push(String(id));
+      try { global.localStorage.setItem(MINE_KEY, JSON.stringify(a.slice(-200))); } catch (e) { /* ignore */ }
+    }
+  }
+
   /* ---------------------------- 远端 API ---------------------------- */
 
   function api(method, path, body) {
-    return fetch(API_BASE + path, {
+    return fetch(apiUrl(path), {
       method: method,
       cache: 'no-store',
       headers: Object.assign({ 'Accept': 'application/json' }, body ? { 'Content-Type': 'application/json' } : {}),
@@ -102,12 +176,13 @@
   }
 
   function detectRemote() {
+    if (forceLocal()) return Promise.resolve(null);
     if (typeof fetch !== 'function' || !global.location || global.location.protocol === 'file:') return Promise.resolve(null);
     return new Promise(function (resolve) {
       var done = false;
       var finish = function (val) { if (!done) { done = true; clearTimeout(timer); resolve(val); } };
       var timer = setTimeout(function () { finish(null); }, 1800);
-      fetch(API_BASE + 'state', { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      fetch(apiUrl('state'), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
         .then(function (res) {
           var ct = (res.headers.get('content-type') || '').toLowerCase();
           if (!res.ok || ct.indexOf('json') < 0) throw new Error('not api');
@@ -178,6 +253,16 @@
       return null;
     },
 
+    /** 是否是本机用户自己的 AI：本地模式=所有非内置；共享模式=本浏览器上传/编辑过的 id */
+    isMine: function (id) {
+      var b = Store.get(id);
+      if (!b || b.builtin) return false;
+      if (Store.mode !== 'remote') return true;
+      return readMine().indexOf(String(id)) >= 0;
+    },
+
+    markMine: markMine,
+
     /** 按 ELO 从高到低排序的副本 */
     sorted: function () {
       return Store.bots.slice().sort(function (a, b) {
@@ -198,6 +283,7 @@
           .then(function (data) {
             if (data && Array.isArray(data.bots)) Store.bots = data.bots.map(sanitizeBot).filter(Boolean);
             var bot = data && data.bot ? sanitizeBot(data.bot) : null;
+            if (bot && bot.id) markMine(bot.id);
             return bot || { id: (editingId || ''), name: name, author: author, code: code };
           });
       }
@@ -216,6 +302,7 @@
         Store.bots.push(bot);
       }
       writeLocal();
+      if (bot && bot.id) markMine(bot.id);
       return Promise.resolve(bot);
     },
 

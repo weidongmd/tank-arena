@@ -20,7 +20,7 @@ TANK ARENA 在线版（GitHub Pages 静态版）端到端测试（Playwright + C
 import sys, os, re, time, json, traceback
 from playwright.sync_api import sync_playwright
 
-URL = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8123/index.html'
+URL = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8123/index.html?local=1'
 SHOTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'shots')
 os.makedirs(SHOTS, exist_ok=True)
 
