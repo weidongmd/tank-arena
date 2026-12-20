@@ -1,0 +1,10 @@
+# 运行期 / 测试产物 / 本地工作区元数据（不进仓库）
+.workbuddy/
+data/
+tests/shots/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
