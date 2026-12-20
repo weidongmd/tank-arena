@@ -429,6 +429,24 @@ def main():
         page.wait_for_selector('#editorModal', state='hidden')
         check('新增后阵容 6 辆', page.locator('#rosterList .roster-item').count() == 6)
         check('新增后 HUD 6 条', page.locator('#hudRoster .hud-chip').count() == 6)
+        page.wait_for_function("() => window.TankStore.bots.length === 9", timeout=4000)
+        added = page.evaluate("""() => {
+          const sorted = window.TankStore.sorted();
+          const b = sorted.find(x => x.name === '旋转炮台');
+          return {
+            n: window.TankStore.bots.length, found: !!b,
+            rank: b ? sorted.indexOf(b) + 1 : -1, mine: b ? window.TankStore.isMine(b.id) : false,
+            elo: b ? b.elo : 0, builtin: b ? b.builtin : null,
+            ladderMine: document.querySelectorAll('#ladderBody tr.mine').length,
+            ladderText: document.querySelector('#ladderBody').textContent.indexOf('旋转炮台') >= 0,
+            tab: document.querySelector('.tab.active').dataset.tab
+          };
+        }""")
+        check('新添加的坦克默认入库并进入天梯排行（非内置、初始 1200、在前 7）',
+              added['n'] == 9 and added['found'] and added['mine'] and added['builtin'] is False and
+              abs(added['elo'] - 1200) < 1e-6 and 1 <= added['rank'] <= 7, added)
+        check('天梯榜出现新坦克且带「我的」高亮、面板默认停在天梯排行',
+              added['ladderText'] and added['ladderMine'] >= 1 and added['tab'] == 'ladder', added)
         page.locator('#btnAddTank').click()
         page.wait_for_selector('#editorModal:not(.hidden)')
         page.select_option('#modalPreset', 'sample-ghost')
@@ -438,6 +456,31 @@ def main():
         page.locator('#modalApply').click()
         page.wait_for_selector('#editorModal', state='hidden')
         check('再新增后阵容 7 辆', page.locator('#rosterList .roster-item').count() == 7)
+        page.wait_for_timeout(200)
+        check('应用内置示例（同名同代码）不重复入库', page.evaluate('() => window.TankStore.bots.length') == 9,
+              page.evaluate('() => window.TankStore.bots.length'))
+
+        # 开始天梯赛：自动 = 当前 TOP 7 + 添加的坦克；页面保持原视口不跳到底部
+        page.evaluate("() => { window.TankStore.bots.find(b => b.name === '旋转炮台').elo = 860; }")
+        page.evaluate("() => window.scrollTo(0, 0)")
+        page.wait_for_timeout(150)
+        y_before = page.evaluate("() => ({ y: window.scrollY, ih: window.innerHeight, sh: document.documentElement.scrollHeight })")
+        page.locator('.top-center #btnLadder').click()
+        page.wait_for_function("() => window.__arena.ladder && window.__arena.ladder.active === true", timeout=5000)
+        page.wait_for_timeout(500)
+        lad_n = page.evaluate("""() => ({
+          y: window.scrollY, tab: document.querySelector('.tab.active').dataset.tab,
+          names: window.__arena.ladder.bots.map(b => b.name), n: window.__arena.ladder.bots.length,
+          total: window.__arena.ladder.total,
+          top7: window.TankStore.sorted().slice(0, 7).map(b => b.name)
+        })""")
+        check('开天梯赛后页面保持原位（不滚到底部）', lad_n['y'] == y_before['y'] and lad_n['y'] == 0, '%s -> %s' % (y_before, lad_n['y']))
+        check('天梯赛自动加入前 7 名 + 添加的坦克（8 辆、56 场）',
+              lad_n['n'] == 8 and lad_n['total'] == 56 and '旋转炮台' in lad_n['names'] and
+              all(nm in lad_n['names'] for nm in lad_n['top7']), lad_n)
+        page.locator('#btnLadderStop').click()
+        page.wait_for_function("() => window.__arena.ladder && window.__arena.ladder.active === false", timeout=90000)
+        page.wait_for_timeout(300)
 
         # 从代码库快速添加 + 移除
         lib_opts = page.locator('#addFromLib option').count()

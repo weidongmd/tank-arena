@@ -378,7 +378,7 @@
     if (idx >= 0 && !item) return;
 
     app.modal.idx = idx;
-    app.modal.botId = (prefill && prefill.botId) || '';
+    app.modal.botId = (prefill && prefill.botId) || (item && item.botId) || '';
     app.modal.challenge = !!(prefill && prefill.challenge);
 
     var name = item ? item.name : ((prefill && prefill.name) || ('坦克' + (app.roster.length + 1)));
@@ -576,7 +576,54 @@
     renderRoster();
     closeModal();
     resetBoard();
+
+    if (isNew && !item.botId) {
+      // 新添加的坦克默认入库（初始 ELO 1200）→ 自动进入天梯排行；开天梯赛时与 TOP 7 同场
+      var twin = findTwinBot(item);
+      if (twin) {
+        // 与库里已有的 AI（同名字同代码）是同一个：直接关联，不重复入库
+        if (!twin.builtin) { item.botId = twin.id; saveRoster(); }
+        renderLibrary();
+        switchTab('ladder');
+        toast('已添加「' + name + '」，点「开始对战」开打');
+      } else {
+        Store.saveBot({ name: name, author: author, code: code }).then(function (bot) {
+          if (bot && bot.id) { item.botId = bot.id; saveRoster(); }
+          renderLibrary();
+          switchTab('ladder');
+          toast('已添加「' + name + '」并进入天梯排行（初始 ' + Math.round(Store.INIT_ELO) + ' 分），点顶部「开始天梯赛」挑战前 7');
+        }).catch(function (err) {
+          renderLibrary();
+          switchTab('ladder');
+          toast('已添加「' + name + '」，写入代码库失败：' + ((err && err.message) || err), 'warn');
+        });
+      }
+      return;
+    }
+
+    if (!isNew && item.botId) {
+      // 编辑已入库的坦克：把改后的代码同步回代码库 / 天梯
+      var linked = Store.get(item.botId);
+      if (linked && !linked.builtin) {
+        Store.saveBot({ id: item.botId, name: name, author: author, code: code }).then(function () {
+          renderLibrary();
+        }).catch(function () { /* 同步失败不阻止上阵 */ });
+      }
+    }
+    if (isNew) { renderLibrary(); switchTab('ladder'); }
     toast((isNew ? '已添加「' : '已更新「') + name + '」，点「开始对战」开打');
+  }
+
+  /** 在代码库里找同名同代码的 AI（用于避免重复入库；共享模式只认内置或自己的） */
+  function findTwinBot(item) {
+    var target = SB.normalizeCode(item.code);
+    for (var i = 0; i < Store.bots.length; i++) {
+      var b = Store.bots[i];
+      if (b.name !== item.name) continue;
+      if (Store.mode === 'remote' && !b.builtin && !Store.isMine(b.id)) continue;
+      if (SB.normalizeCode(b.code) === target) return b;
+    }
+    return null;
   }
 
   async function saveModalToLibrary() {
@@ -598,8 +645,9 @@
       setModalStatus('ok', '✓ 已保存到代码库');
       renderLibrary();
       refreshModalPreset();
+      switchTab('ladder');
       toast('已保存「' + ((bot && bot.name) || name) + '」' +
-        (app.modal.challenge ? '，点页面顶部「开始天梯赛」冲榜' : '，天梯赛即可让它出战'));
+        (app.modal.challenge ? '，点页面顶部「开始天梯赛」冲榜' : '，已进入天梯排行，点顶部「开始天梯赛」即可出战'));
     } catch (err) {
       setModalStatus('bad', '✗ ' + ((err && err.message) || err));
       toast('保存失败：' + (err && err.message ? err.message : err), 'err');
@@ -1648,16 +1696,11 @@
     if (isLadderLocked()) return;
     if (app.starting) return;
     if (app.running) pauseMatch();
-    var bots;
-    if (Store.mode === 'remote') {
-      // 共享天梯：挑战者 = 当前 TOP 7（+ 本机你的最强 AI，若未在前 7），最多 8 辆
-      var ranked = Store.sorted();
-      bots = ranked.slice(0, 7);
-      var myBest = ranked.filter(function (b) { return Store.isMine(b.id); })[0] || null;
-      if (myBest && bots.indexOf(myBest) < 0) bots.push(myBest);
-    } else {
-      bots = Store.bots.slice();
-    }
+    // 天梯赛参与者 = 当前 TOP 7 + 你添加的坦克（不在前 7 时按 ELO 补入），最多 8 辆
+    var ranked = Store.sorted();
+    var bots = ranked.slice(0, 7);
+    var mineExtra = ranked.filter(function (b) { return Store.isMine(b.id) && bots.indexOf(b) < 0; });
+    for (var e = 0; e < mineExtra.length && bots.length < 8; e++) bots.push(mineExtra[e]);
     if (bots.length < 2) { toast('代码库里至少需要 2 个 AI 才能开赛', 'warn'); return; }
 
     var pairs = buildLadderPairs(bots);
@@ -1671,7 +1714,7 @@
     el.ladderProgress.classList.remove('hidden');
     updateLadderProgress();
     switchTab('ladder');
-    el.ladderProgress.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    // 不滚动页面：开赛后保持当前视口，进度条在下方天梯面板里更新
 
     try {
       for (var k = 0; k < pairs.length; k++) {
