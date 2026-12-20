@@ -1,8 +1,9 @@
 /*!
  * Tank Arena · 页面主逻辑（多车混战版）
- * 负责：参战阵容管理（2–8 辆）、代码编辑弹窗、固定步长对战循环（N 车并行决策）、
- *       动态 HUD / 排行榜结算面板、战报日志、天梯赛（前 4 + 新建 AI：单人赛单循环 + 5 场混战，各占 50%）、
- *       代码库渲染、导入导出、文档交互。
+ * 负责：参战模型（历史排行前 4 名只读 + 本次上传的模型可编辑）、代码编辑 / 只读查看弹窗、
+ *       固定步长对战循环（N 车并行决策）、动态 HUD / 结算面板、战报日志、
+ *       天梯赛（5 名：单人赛单循环 10 场 + 5 场混战，各占 50%；赛后给出本轮各模型具体成绩）、
+ *       代码库渲染、导入导出、文档交互。页面载入后不自动开战，由用户点「开始对战 / 开始天梯赛」。
  */
 (function (global) {
   'use strict';
@@ -18,14 +19,13 @@
   var MIN_TANKS = 2;
   var COLORS = Eng.COLORS || ['#22d3ee', '#fb7185', '#fbbf24', '#a78bfa', '#34d399', '#fb923c', '#60a5fa', '#e879f9'];
   var DEFAULT_MAP = Eng.MAPS[0].id;
-  var ROSTER_KEY = 'tank_arena_roster_v2';
 
   var $ = function (id) { return document.getElementById(id); };
 
   var app = {
     state: null,
     runners: [],          // 与 state.tanks 下标对齐，编译失败的为 null
-    roster: [],           // [{ name, author, code, botId }]
+    roster: [],           // 由 Store 派生：[{ botId, name, author, code, rank, isTop, editable, mine, fill }]
     running: false,
     starting: false,
     pumping: false,
@@ -37,10 +37,11 @@
     _doneWaiters: [],
     botErrCount: [],
     crashed: {},          // idx -> true（崩溃 / 编译失败）
-    modal: { idx: -1, botId: '', challenge: false },
+    modal: { idx: -1, botId: '', challenge: false, readOnly: false },
     view: null,
     _chips: [],
     lastReplay: null,     // 刚刚结束的那一场的回放条目
+    lastLadderSummary: null, // 最近一轮完成的天梯赛成绩明细（面板与弹窗共用）
     replay: null          // 回顾播放器（setupReplay 里初始化）
   };
   global.__arena = app; // 调试 / 自动化测试钩子
@@ -129,16 +130,18 @@
   function cacheEls() {
     ['modePill', 'modeText', 'btnQuick', 'tabsMeta', 'stage', 'overlay', 'ovKicker', 'ovTitle', 'ovReason', 'ovStats',
       'ovAgain', 'ovClose', 'ovReplay', 'ladderBanner', 'btnStart', 'btnReset', 'btnReplay', 'speedSeg', 'mapSel', 'log', 'timer', 'stateLabel',
-      'hudRoster', 'rosterList', 'rosterCount', 'btnAddTank', 'addFromLib', 'btnLadder', 'btnLadderStop', 'btnRefresh',
-      'btnExport', 'fileImport', 'ladderProgress', 'ladderBar', 'ladderText', 'ladderBody', 'libCount', 'libraryGrid',
+      'hudRoster', 'rosterList', 'rosterCount', 'btnAddTank', 'btnLadder', 'btnLadderStop', 'btnRefresh',
+      'btnExport', 'fileImport', 'ladderProgress', 'ladderResult', 'ladderBar', 'ladderText', 'ladderBody', 'libCount', 'libraryGrid',
       'tplCode', 'btnCopyTpl', 'btnDownloadTpl', 'toast', 'editorModal', 'modalBackdrop', 'modalClose', 'modalDot',
-      'modalTitle', 'modalSub', 'modalName', 'modalAuthor', 'modalPreset', 'modalFile', 'modalClear', 'modalCode',
+      'modalToolbar', 'modalTitle', 'modalSub', 'modalName', 'modalAuthor', 'modalPreset', 'modalFile', 'modalClear', 'modalCode',
       'modalGutter', 'modalStatus', 'modalCount', 'modalCancel', 'modalSave', 'modalApply',
+      'ladderDoneModal', 'ladderDoneBackdrop', 'ladderDoneClose', 'ladderDoneOk', 'ladderDoneBody', 'ladderDoneSub', 'ladderDoneStatus',
       'replayModal', 'replayBackdrop', 'replayClose', 'replayDot', 'replayTitle', 'replaySub', 'replayCanvas', 'replayPlay',
       'replayRange', 'replayTime', 'replaySpeedSeg', 'replaySave', 'replayHistory', 'replayResult'
     ].forEach(function (id) { el[id] = $(id); });
     el.panel = document.querySelector('.panel');
     el.arenaCard = document.querySelector('.arena-card');
+    el.modalCard = el.editorModal.querySelector('.modal-card');
   }
 
   async function init() {
@@ -163,23 +166,18 @@
       console.error(err);
     }
     renderModePill();
+    setupModePill();
 
     // 上场对战回顾（本地保存最近 6 场录像）
     try { Replay.init(); } catch (err) { console.error(err); }
     updateReplayButtons();
 
-    loadRoster();
     renderLibrary();
-    renderRoster();
     resetBoard();
     setupLiveSync();
     requestAnimationFrame(frameLoop);
-
-    // 进页面自动开打一场，直接看到效果
-    setTimeout(function () {
-      if (isLadderLocked() || app.running || app.starting) return;
-      if (app.state && !app.state.finished) startFromRoster();
-    }, 750);
+    // 显式配置了云端地址却暂时没连上（托管冷启动 / 网络抖动）→ 先降级本地并在 2.5 秒后再试一次
+    if (Store.canRetryRemote()) setTimeout(function () { tryReconnect(true); }, 2500);
   }
 
   function frameLoop(ts) {
@@ -194,11 +192,45 @@
 
   function renderModePill() {
     var remote = Store.mode === 'remote';
+    var retry = !remote && Store.canRetryRemote && Store.canRetryRemote();
     el.modePill.classList.toggle('remote', remote);
-    el.modeText.textContent = remote ? '云端联机' : '本地模式';
+    el.modePill.classList.toggle('retry', retry);
+    el.modeText.textContent = remote ? '云端联机' : (retry ? '本地模式 · 点此重连云端' : '本地模式');
     el.modePill.title = remote
-      ? '共享云端：代码库与 ELO 存在公网服务器，所有访问者共享同一张实时天梯（约每 8 秒自动同步）'
-      : '代码库与 ELO 保存在本浏览器的 localStorage（可在天梯页导出 / 导入 JSON）';
+      ? '共享云端：代码库与天梯存在公网服务器，所有访问者共享同一张实时天梯（约每 8 秒自动同步）'
+      : (retry
+        ? '未能连接云端共享后端（上传与天梯成绩现在只会记在本机）—— 点击重试连接云端'
+        : '代码库与天梯成绩保存在本浏览器的 localStorage（可在天梯页导出 / 导入 JSON）');
+  }
+
+  /** 云端模式胶囊：本地降级且配置了云端地址时，点击可手动重连云端共享代码库 */
+  function setupModePill() {
+    el.modePill.addEventListener('click', function () {
+      if (Store.mode === 'remote' || !Store.canRetryRemote()) return;
+      tryReconnect(false);
+    });
+  }
+
+  var reconnecting = false;
+  function tryReconnect(silent) {
+    if (reconnecting || Store.mode === 'remote' || !Store.canRetryRemote()) return;
+    reconnecting = true;
+    if (!silent) toast('正在重连云端共享后端…');
+    Store.retryRemote().then(function (ok) {
+      reconnecting = false;
+      renderModePill();
+      if (!ok) {
+        if (!silent) toast('仍无法连接云端，当前为本地模式', 'warn');
+        return;
+      }
+      renderLibrary();
+      resetBoard();
+      toast('已连接云端共享天梯：代码库与排行已同步');
+    }).catch(function () {
+      reconnecting = false;
+      renderModePill();
+      if (!silent) toast('重连云端失败，当前为本地模式', 'warn');
+    });
   }
 
   /* 共享模式：定时向服务器拉取最新代码库与 ELO（天梯赛进行中 / 页面不可见时跳过） */
@@ -238,61 +270,48 @@
     });
   }
 
-  /* ============================ 参战阵容 ============================ */
+  /* ============================ 参战模型（历史前 4 只读 + 本次上传的模型可编辑） ============================ */
 
-  function defaultRoster() {
-    var ids = ['sample-rush', 'sample-sniper', 'sample-juke', 'sample-sentinel'];
-    var out = [];
-    ids.forEach(function (id) {
-      var b = Store.get(id);
-      if (b) out.push({ name: b.name, author: b.author || '内置示例', code: b.code, botId: '' });
+  /** 本次上传的模型：自己的（非内置）AI 里最新创建的一个（本地模式 = 所有非内置） */
+  function latestMine() {
+    var mine = Store.bots.filter(function (b) { return !b.builtin && Store.isMine(b.id); });
+    mine.sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+    return mine[0] || null;
+  }
+
+  /** 由代码库派生右侧参战名单：历史排行前 4 名（只读）+ 本次上传的模型（可编辑） */
+  function buildRoster() {
+    var sorted = Store.sorted();
+    var top4 = sorted.slice(0, 4);
+    var mine = latestMine();
+    var out = top4.map(function (b, i) {
+      var editable = !!mine && mine.id === b.id;   // 我的模型已闯进前 4：仍属于「本次上传」，可以编辑
+      return { botId: b.id, name: b.name, author: b.author || '匿名', code: b.code,
+               rank: i + 1, isTop: true, editable: editable, mine: editable, fill: false };
     });
-    if (out.length < 2) {
-      Store.bots.slice(0, 4).forEach(function (b) {
-        if (out.length < 4) out.push({ name: b.name, author: b.author || '内置示例', code: b.code, botId: '' });
-      });
+    if (mine && top4.indexOf(mine) < 0) {
+      out.push({ botId: mine.id, name: mine.name, author: mine.author || '匿名', code: mine.code,
+                 rank: sorted.indexOf(mine) + 1, isTop: false, editable: true, mine: true, fill: false });
+    } else if (mine && top4.indexOf(mine) >= 0 && sorted[4]) {
+      // 本次上传已在前 4：第 5 名由当前排名顺位补足（只读）
+      var f = sorted[4];
+      out.push({ botId: f.id, name: f.name, author: f.author || '匿名', code: f.code,
+                 rank: 5, isTop: false, editable: false, mine: false, fill: true });
     }
+    app.roster = out;
     return out;
   }
 
-  function loadRoster() {
-    var list = null;
-    try {
-      var raw = global.localStorage.getItem(ROSTER_KEY);
-      if (raw) {
-        var arr = JSON.parse(raw);
-        if (Array.isArray(arr)) {
-          list = arr.filter(function (r) {
-            return r && typeof r.code === 'string' && r.code.trim();
-          }).slice(0, MAX_TANKS).map(function (r) {
-            return {
-              name: String(r.name || '未命名').slice(0, 24),
-              author: String(r.author || '匿名').slice(0, 24),
-              code: r.code,
-              botId: ''
-            };
-          });
-        }
-      }
-    } catch (e) { list = null; }
-    if (!list || list.length < MIN_TANKS) list = defaultRoster();
-    app.roster = list;
-  }
-
-  function saveRoster() {
-    try {
-      global.localStorage.setItem(ROSTER_KEY, JSON.stringify(app.roster.map(function (r) {
-        return { name: r.name, author: r.author, code: r.code };
-      })));
-    } catch (e) { /* 配额不足 / 隐私模式：仅内存保留 */ }
-  }
-
   function renderRoster() {
+    buildRoster();
     var locked = isLadderLocked();
-    el.rosterCount.textContent = app.roster.length + ' / ' + MAX_TANKS;
-    el.btnAddTank.disabled = locked || app.roster.length >= MAX_TANKS;
-    el.btnAddTank.title = app.roster.length >= MAX_TANKS ? ('最多 ' + MAX_TANKS + ' 辆坦克同场，先移除一辆') : '';
-    el.addFromLib.disabled = locked || app.roster.length >= MAX_TANKS;
+    var mine = latestMine();
+    el.rosterCount.textContent = app.roster.length + ' / 5';
+    el.btnAddTank.disabled = locked;
+    el.btnAddTank.textContent = mine ? '上传新的 AI 模型（替换本次上传）' : '上传我的 AI 模型（弹窗贴代码）';
+    el.btnAddTank.title = mine
+      ? '本次上传的「' + mine.name + '」可点卡片上的「编辑」修改；也可以上传一个新模型，由它接替「本次上传」的第 5 名位置'
+      : '上传你的 AI 模型：存入代码库（云端联机时写入云端）后成为第 5 名，与历史前 4 名一起出战天梯赛';
 
     var html = '';
     app.roster.forEach(function (r, i) {
@@ -302,21 +321,28 @@
       var st = chk.ok
         ? '<span class="st-ok" title="语法检查通过（运行时还会检查是否定义了 think 函数）">✓ 语法通过</span>'
         : '<span class="st-bad" title="' + esc(chk.message) + '">✗ ' + esc(chk.message) + '</span>';
-      html += '<div class="roster-item' + (chk.ok ? '' : ' bad') + '" data-idx="' + i + '" style="--tc:' + color + '">' +
+      var role = r.editable
+        ? '<span class="badge mine">本次上传 · 可编辑</span>'
+        : (r.fill ? '<span class="badge">第 5 位 · 排名补位 · 只读</span>' : '<span class="badge">历史第 ' + r.rank + ' 名 · 只读</span>');
+      var ops = r.editable
+        ? '<button class="btn tiny primary-line" data-act="edit" data-idx="' + i + '" type="button"' + (locked ? ' disabled' : '') + '>编辑</button>'
+        : '<span class="roster-lock" title="历史排行前 4 名只读锁定，不可修改；只有本次上传的模型可以编辑">只读</span>';
+      html += '<div class="roster-item' + (r.editable ? ' mine' : '') + (chk.ok ? '' : ' bad') + '" data-idx="' + i + '" data-bot="' + esc(r.botId) + '" style="--tc:' + color + '">' +
         '<div class="roster-order">' + (i + 1) + '</div>' +
         '<div class="roster-main">' +
-          '<div class="roster-title"><span class="roster-name">' + esc(r.name) + '</span></div>' +
-          '<div class="roster-meta"><span>' + esc(r.author || '匿名') + '</span><span>·</span>' + st + '<span>·</span><span>' + lines + ' 行</span></div>' +
+          '<div class="roster-title"><span class="roster-name">' + esc(r.name) + '</span>' + role + '</div>' +
+          '<div class="roster-meta"><span>' + esc(r.author) + '</span><span>·</span>' + st + '<span>·</span><span>' + lines + ' 行</span></div>' +
         '</div>' +
-        '<div class="roster-ops">' +
-          '<button class="btn tiny primary-line" data-act="edit" data-idx="' + i + '" type="button"' + (locked ? ' disabled' : '') + '>编辑</button>' +
-          '<button class="btn tiny ghost" data-act="remove" data-idx="' + i + '" type="button"' +
-            ((locked || app.roster.length <= MIN_TANKS) ? ' disabled' : '') +
-            ' title="' + (app.roster.length <= MIN_TANKS ? ('至少保留 ' + MIN_TANKS + ' 辆坦克') : '从参战阵容移除') + '">移除</button>' +
-        '</div>' +
+        '<div class="roster-ops">' + ops + '</div>' +
       '</div>';
     });
-    el.rosterList.innerHTML = html || '<div class="roster-empty">阵容为空，点下方按钮添加坦克</div>';
+    if (!mine) {
+      html += '<button class="roster-slot" data-act="upload" type="button"' + (locked ? ' disabled' : '') + ' title="上传你的 AI 模型，成为右侧第 5 名（唯一可编辑的模型）">' +
+        '<span class="roster-slot-plus">＋</span>' +
+        '<span class="roster-slot-text"><b>上传我的 AI 模型</b><small>贴入 think(state, memory) 代码 → 存入代码库 → 作为第 5 名出战天梯赛（只有它可以编辑）</small></span>' +
+      '</button>';
+    }
+    el.rosterList.innerHTML = html || '<div class="roster-empty">先上传你的 AI 模型</div>';
   }
 
   function bindRoster() {
@@ -324,79 +350,66 @@
       var btn = e.target.closest('button[data-act]');
       if (!btn || btn.disabled) return;
       if (isLadderLocked()) { toast('天梯赛进行中，先等它跑完', 'warn'); return; }
-      var idx = Number(btn.getAttribute('data-idx'));
       var act = btn.getAttribute('data-act');
-      if (act === 'edit') {
-        openModal(idx);
-      } else if (act === 'remove') {
-        removeFromRoster(idx);
-      }
+      if (act === 'edit') openModal(Number(btn.getAttribute('data-idx')));
+      else if (act === 'upload') openModal(-1, { challenge: true });
     });
 
     el.btnAddTank.addEventListener('click', function () {
       if (isLadderLocked()) { toast('天梯赛进行中，先等它跑完', 'warn'); return; }
-      if (app.roster.length >= MAX_TANKS) { toast('最多 ' + MAX_TANKS + ' 辆坦克同场，先移除一辆', 'warn'); return; }
-      openModal(-1);
+      openModal(-1, { challenge: true });
     });
-
-    el.addFromLib.addEventListener('change', function () {
-      var id = el.addFromLib.value;
-      el.addFromLib.value = '';
-      var bot = Store.get(id);
-      if (bot) addBotToRoster(bot);
-    });
-  }
-
-  function addBotToRoster(bot) {
-    if (isLadderLocked()) { toast('天梯赛进行中，先等它跑完', 'warn'); return; }
-    if (app.roster.length >= MAX_TANKS) { toast('最多 ' + MAX_TANKS + ' 辆坦克同场，先移除一辆', 'warn'); return; }
-    app.roster.push({ name: bot.name, author: bot.author || '匿名', code: bot.code, botId: bot.builtin ? '' : bot.id });
-    saveRoster();
-    renderRoster();
-    resetBoard();
-    toast('「' + bot.name + '」已加入参战阵容（' + app.roster.length + ' 辆）');
-  }
-
-  function removeFromRoster(idx) {
-    if (idx < 0 || idx >= app.roster.length) return;
-    if (app.roster.length <= MIN_TANKS) { toast('至少保留 ' + MIN_TANKS + ' 辆坦克，先添加新的再移除', 'warn'); return; }
-    var name = app.roster[idx].name;
-    app.roster.splice(idx, 1);
-    saveRoster();
-    renderRoster();
-    resetBoard();
-    toast('已移除「' + name + '」');
   }
 
   /* ============================ 代码编辑弹窗 ============================ */
 
-  var MODAL_DEFAULT_NAME = '新坦克';
+  var MODAL_DEFAULT_NAME = '我的新模型';
 
   function openModal(idx, prefill) {
     if (isLadderLocked()) { toast('天梯赛进行中，先等它跑完', 'warn'); return; }
-    var item = idx >= 0 ? app.roster[idx] : null;
+    var readOnly = !!(prefill && prefill.readOnly);
+    var item = (!readOnly && idx >= 0) ? app.roster[idx] : null;
     if (idx >= 0 && !item) return;
+    if (item && !item.editable) { toast('历史排行前 4 名只读锁定，只有本次上传的模型可以编辑', 'warn'); return; }
 
-    app.modal.idx = idx;
-    app.modal.botId = (prefill && prefill.botId) || (item && item.botId) || '';
-    app.modal.challenge = !!(prefill && prefill.challenge);
+    app.modal.idx = readOnly ? -1 : idx;
+    app.modal.readOnly = readOnly;
+    app.modal.botId = readOnly ? '' : ((prefill && prefill.botId) || (item && item.botId) || '');
+    app.modal.challenge = !readOnly && !!(prefill && prefill.challenge);
 
-    var name = item ? item.name : ((prefill && prefill.name) || ('坦克' + (app.roster.length + 1)));
-    var author = item ? (item.author || '') : ((prefill && prefill.author) || '');
-    var code = item ? item.code : ((prefill && prefill.code) || '');
-    var color = rosterColor(idx >= 0 ? idx : app.roster.length);
+    var name = readOnly ? ((prefill && prefill.name) || '未命名')
+      : (item ? item.name : ((prefill && prefill.name) || '我的新模型'));
+    var author = readOnly ? ((prefill && prefill.author) || '')
+      : (item ? (item.author || '') : ((prefill && prefill.author) || ''));
+    var code = readOnly ? ((prefill && prefill.code) || '')
+      : (item ? item.code : ((prefill && prefill.code) || ''));
+    var color = rosterColor(readOnly ? app.roster.length : (idx >= 0 ? idx : app.roster.length));
 
     el.modalDot.style.background = color;
     el.modalDot.style.color = color;
     el.modalDot.style.boxShadow = '0 0 14px ' + hexA(color, 0.7);
-    el.modalTitle.textContent = idx >= 0 ? '编辑坦克'
-      : ((prefill && prefill.challenge) ? '上传你的 AI 代码'
-        : ((prefill && prefill.botId) ? '编辑代码库 AI' : '添加坦克'));
-    el.modalSub.textContent = idx >= 0
-      ? '参战阵容第 ' + (idx + 1) + ' 位 · 改完点「应用上场」生效'
-      : ((prefill && prefill.challenge)
-        ? '天梯挑战位 · 贴入代码后先点「保存到代码库」，再点页面顶部「开始天梯赛」（前 4 名 + 你的 AI 打单人赛 + 5 场混战）'
-        : ((prefill && prefill.botId) ? '来源：代码库 · 尚未加入参战阵容' : '新坦克将加入参战阵容（最多 ' + MAX_TANKS + ' 辆）'));
+    var mine = latestMine();
+    el.modalTitle.textContent = readOnly ? '查看代码'
+      : (item ? '编辑我的模型' : '上传你的 AI 模型');
+    el.modalSub.textContent = readOnly
+      ? '只读查看 · ' + (author || '匿名') + ' 的 AI 代码（只有本次上传的模型可以编辑）'
+      : (item
+        ? '本次上传的模型 · 修改后点「应用上场」保存到代码库并生效'
+        : (mine
+          ? '当前本次上传的是「' + mine.name + '」· 提交新模型后由它接替右侧第 5 名（可编辑）'
+          : '贴入 think(state, memory) 代码 → 点「应用上场」保存并成为右侧第 5 名（云端联机时写入云端）'));
+
+    // 只读查看：隐藏编辑工具与保存按钮，代码框只读
+    el.modalToolbar.style.display = readOnly ? 'none' : '';
+    el.modalSave.classList.toggle('hidden', readOnly);
+    el.modalApply.classList.toggle('hidden', readOnly);
+    el.modalCancel.textContent = readOnly ? '关闭' : '取消';
+    el.modalCard.classList.toggle('readonly', readOnly);
+    el.modalCode.readOnly = readOnly;
+    el.modalName.disabled = readOnly;
+    el.modalAuthor.disabled = readOnly;
+    el.modalPreset.disabled = readOnly;
+    el.modalFile.disabled = readOnly;
 
     el.modalName.value = name;
     el.modalAuthor.value = author;
@@ -421,8 +434,9 @@
 
   function closeModal() {
     el.editorModal.classList.add('hidden');
-    document.body.style.overflow = '';
+    if (el.ladderDoneModal.classList.contains('hidden')) document.body.style.overflow = '';
     app.modal.idx = -1;
+    app.modal.readOnly = false;
   }
 
   function setModalStatus(cls, text, title) {
@@ -486,7 +500,7 @@
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter')) {
         e.preventDefault();
-        applyModal();
+        if (!app.modal.readOnly) applyModal();
       }
     });
 
@@ -497,7 +511,7 @@
       el.modalCode.value = SB.normalizeCode(bot.code);
       el.modalName.value = bot.name.slice(0, 16);
       el.modalAuthor.value = (bot.author || '').slice(0, 20);
-      app.modal.botId = bot.builtin ? '' : bot.id;
+      app.modal.botId = '';   // 仅作为模板起点：不会覆盖示例 / 别人的模型
       updateModalGutter();
       updateModalCount();
       checkModalSyntax();
@@ -545,7 +559,14 @@
     el.modalApply.addEventListener('click', applyModal);
   }
 
-  function applyModal() {
+  /**
+   * 应用上场：
+   *  - 编辑本次上传的模型（idx ≥ 0，只允许 editable）→ 保存回代码库（云端联机写云端）
+   *  - 上传新模型（idx < 0）→ 新建并入库，成为「本次上传的模型」第 5 名
+   */
+  async function applyModal() {
+    var m = app.modal;
+    if (m.readOnly) return;
     var code = el.modalCode.value;
     if (!code.trim()) {
       setModalStatus('', '空');
@@ -560,75 +581,41 @@
       el.modalCode.focus();
       return;
     }
-    var m = app.modal;
     var isNew = m.idx < 0;
-    if (isNew && app.roster.length >= MAX_TANKS) {
-      toast('最多 ' + MAX_TANKS + ' 辆坦克同场，先移除一辆再加', 'warn');
+    var item = isNew ? null : app.roster[m.idx];
+    if (!isNew && (!item || !item.editable)) {
+      toast('历史排行前 4 名只读锁定，只有本次上传的模型可以编辑', 'warn');
       return;
     }
-    var name = el.modalName.value.trim().slice(0, 24) || ('坦克' + (isNew ? app.roster.length + 1 : m.idx + 1));
-    var author = el.modalAuthor.value.trim().slice(0, 24) || '匿名';
-    var item = { name: name, author: author, code: code, botId: m.botId || '' };
-    if (isNew) app.roster.push(item);
-    else app.roster[m.idx] = item;
-
-    saveRoster();
-    renderRoster();
-    closeModal();
-    resetBoard();
-
-    if (isNew && !item.botId) {
-      // 新添加的坦克默认入库（尚未参赛）→ 进入天梯候选；开天梯赛时作为第 5 名与前 4 名打单人赛 + 混战
-      var twin = findTwinBot(item);
-      if (twin) {
-        // 与库里已有的 AI（同名字同代码）是同一个：直接关联，不重复入库
-        if (!twin.builtin) { item.botId = twin.id; saveRoster(); }
-        renderLibrary();
-        switchTab('ladder');
-        toast('已添加「' + name + '」，点「开始对战」开打');
-      } else {
-        Store.saveBot({ name: name, author: author, code: code }).then(function (bot) {
-          if (bot && bot.id) { item.botId = bot.id; saveRoster(); }
-          renderLibrary();
-          switchTab('ladder');
-          var rank = 0;
-          if (bot) { var idx = Store.sorted().indexOf(Store.get(bot.id)); if (idx >= 0) rank = idx + 1; }
-          toast('已添加「' + name + '」并入库（第 ' + (rank || '—') + ' 席 · 待赛），点顶部「开始天梯赛」让它与前 4 名对战');
-        }).catch(function (err) {
-          renderLibrary();
-          switchTab('ladder');
-          toast('已添加「' + name + '」，写入代码库失败：' + ((err && err.message) || err), 'warn');
-        });
+    var name = el.modalName.value.trim().slice(0, 24) || (item ? item.name : '我的新模型');
+    var author = el.modalAuthor.value.trim().slice(0, 24) || (item ? item.author : '匿名');
+    var editingId = item ? (item.botId || m.botId || '') : (m.botId || '');
+    el.modalApply.disabled = true;
+    try {
+      var bot = await Store.saveBot({ id: editingId || null, name: name, author: author, code: code });
+      if (bot && bot.id) m.botId = bot.id;
+      closeModal();
+      renderLibrary();
+      resetBoard();
+      switchTab('ladder');
+      var where = Store.mode === 'remote' ? '云端' : '代码库';
+      var rankInfo = '';
+      var saved = bot && bot.id ? Store.get(bot.id) : null;
+      if (saved) {
+        var rank = Store.sorted().indexOf(saved) + 1;
+        if (rank > 0) rankInfo = '（当前第 ' + rank + ' 名' + (Store.totalScore(saved) === null ? ' · 尚未参赛' : '') + '）';
       }
-      return;
+      toast((isNew ? '已上传「' : '已更新「') + name + '」并保存到' + where + rankInfo + '，点顶部「开始天梯赛」出战');
+    } catch (err) {
+      setModalStatus('bad', '✗ ' + ((err && err.message) || err));
+      toast('保存失败：' + ((err && err.message) || err), 'err');
+    } finally {
+      el.modalApply.disabled = false;
     }
-
-    if (!isNew && item.botId) {
-      // 编辑已入库的坦克：把改后的代码同步回代码库 / 天梯
-      var linked = Store.get(item.botId);
-      if (linked && !linked.builtin) {
-        Store.saveBot({ id: item.botId, name: name, author: author, code: code }).then(function () {
-          renderLibrary();
-        }).catch(function () { /* 同步失败不阻止上阵 */ });
-      }
-    }
-    if (isNew) { renderLibrary(); switchTab('ladder'); }
-    toast((isNew ? '已添加「' : '已更新「') + name + '」，点「开始对战」开打');
-  }
-
-  /** 在代码库里找同名同代码的 AI（用于避免重复入库；共享模式只认内置或自己的） */
-  function findTwinBot(item) {
-    var target = SB.normalizeCode(item.code);
-    for (var i = 0; i < Store.bots.length; i++) {
-      var b = Store.bots[i];
-      if (b.name !== item.name) continue;
-      if (Store.mode === 'remote' && !b.builtin && !Store.isMine(b.id)) continue;
-      if (SB.normalizeCode(b.code) === target) return b;
-    }
-    return null;
   }
 
   async function saveModalToLibrary() {
+    if (app.modal.readOnly) return;
     var code = el.modalCode.value;
     if (!code.trim()) { toast('代码是空的，先贴一段 AI 代码吧', 'warn'); el.modalCode.focus(); return; }
     var chk = SB.checkSyntax(code);
@@ -638,18 +625,23 @@
       el.modalCode.focus();
       return;
     }
-    var name = el.modalName.value.trim().slice(0, 24) || '未命名 AI';
-    var author = el.modalAuthor.value.trim().slice(0, 24) || '匿名';
+    var isNew = app.modal.idx < 0;
+    var item = isNew ? null : app.roster[app.modal.idx];
+    if (!isNew && (!item || !item.editable)) { toast('历史排行前 4 名只读锁定，只有本次上传的模型可以编辑', 'warn'); return; }
+    var name = el.modalName.value.trim().slice(0, 24) || (item ? item.name : '我的新模型');
+    var author = el.modalAuthor.value.trim().slice(0, 24) || (item ? item.author : '匿名');
+    var editingId = item ? (item.botId || app.modal.botId || '') : (app.modal.botId || '');
     el.modalSave.disabled = true;
     try {
-      var bot = await Store.saveBot({ id: app.modal.botId || null, name: name, author: author, code: code });
+      var bot = await Store.saveBot({ id: editingId || null, name: name, author: author, code: code });
       if (bot && bot.id && !bot.builtin) app.modal.botId = bot.id;
-      setModalStatus('ok', '✓ 已保存到代码库');
+      var where = Store.mode === 'remote' ? '云端' : '代码库';
+      setModalStatus('ok', '✓ 已保存到' + where);
       renderLibrary();
       refreshModalPreset();
       switchTab('ladder');
-      toast('已保存「' + ((bot && bot.name) || name) + '」' +
-        (app.modal.challenge ? '，点页面顶部「开始天梯赛」：前 4 名 + 你的 AI 开赛' : '，已进入天梯候选，点顶部「开始天梯赛」即可出战'));
+      toast('已保存「' + ((bot && bot.name) || name) + '」到' + where +
+        (isNew ? '，点「应用上场」或顶部「开始天梯赛」让它出战' : '，点「应用上场」生效'));
     } catch (err) {
       setModalStatus('bad', '✗ ' + ((err && err.message) || err));
       toast('保存失败：' + (err && err.message ? err.message : err), 'err');
@@ -677,9 +669,6 @@
       html += '</optgroup>';
     }
     el.modalPreset.innerHTML = html;
-
-    var libHtml = '<option value="">选择代码库里的 AI 快速加入…</option>' + html.replace(/^<option value="">[^<]*<\/option>/, '');
-    el.addFromLib.innerHTML = libHtml;
   }
 
   /* ============================ 地图 / 速度 ============================ */
@@ -858,6 +847,7 @@
     var mapId = el.mapSel.value || app.mapId;
     app.mapId = mapId;
     app.mode = 'casual';
+    buildRoster();
 
     var list = rosterTanks();
     if (list.length < MIN_TANKS) {
@@ -895,6 +885,7 @@
   }
 
   function startFromRoster() {
+    buildRoster();
     if (app.roster.length < MIN_TANKS) {
       toast('至少需要 ' + MIN_TANKS + ' 辆坦克才能开战', 'warn');
       return Promise.resolve(false);
@@ -1247,6 +1238,11 @@
 
     document.addEventListener('keydown', function (e) {
       if (app.replay && app.replay.open) return;   // 回顾弹窗打开时：空格/ESC 交给回放控制器
+      // 本轮天梯成绩弹窗：ESC 关闭，其它快捷键不穿透
+      if (!el.ladderDoneModal.classList.contains('hidden')) {
+        if (e.key === 'Escape') { e.preventDefault(); closeLadderDone(); }
+        return;
+      }
       // 弹窗打开时：Esc 关闭，其它快捷键让位给编辑器
       if (!el.editorModal.classList.contains('hidden')) {
         if (e.key === 'Escape') { e.preventDefault(); closeModal(); }
@@ -1545,8 +1541,7 @@
       var act = btn.getAttribute('data-act');
       var bot = Store.get(btn.getAttribute('data-id'));
       if (!bot) return;
-      if (act === 'add') addBotToRoster(bot);
-      else if (act === 'del') deleteBotConfirm(bot);
+      if (act === 'del') deleteBotConfirm(bot);
     });
 
     el.libraryGrid.addEventListener('click', function (e) {
@@ -1556,10 +1551,31 @@
       var act = btn.getAttribute('data-act');
       var bot = Store.get(btn.getAttribute('data-id'));
       if (!bot) return;
-      if (act === 'add') addBotToRoster(bot);
-      else if (act === 'edit') openModal(-1, { name: bot.name, author: bot.author, code: bot.code, botId: bot.builtin ? '' : bot.id });
+      if (act === 'edit') openMyBotModal(bot);
+      else if (act === 'view') openViewModal(bot);
       else if (act === 'delete') deleteBotConfirm(bot);
     });
+
+    el.ladderDoneClose.addEventListener('click', closeLadderDone);
+    el.ladderDoneOk.addEventListener('click', closeLadderDone);
+    el.ladderDoneBackdrop.addEventListener('click', closeLadderDone);
+  }
+
+  /** 打开「本次上传的模型」编辑弹窗（按右侧名单里的可编辑位置打开） */
+  function openMyBotModal(bot) {
+    if (!bot) return;
+    if (bot.builtin || !Store.isMine(bot.id)) { openViewModal(bot); return; }
+    buildRoster();
+    for (var i = 0; i < app.roster.length; i++) {
+      if (app.roster[i].botId === bot.id && app.roster[i].editable) { openModal(i); return; }
+    }
+    openViewModal(bot);   // 不是本次上传的（含往期上传）一律只读查看
+  }
+
+  /** 只读查看别人的 / 内置的模型代码（不能改、不能直接上场） */
+  function openViewModal(bot) {
+    if (!bot) return;
+    openModal(-1, { name: bot.name, author: bot.author, code: bot.code, readOnly: true });
   }
 
   function deleteBotConfirm(bot) {
@@ -1576,6 +1592,7 @@
     refreshModalPreset();
     renderLadder();
     renderBotCards();
+    renderRoster();
   }
 
   function renderBotCards() {
@@ -1585,13 +1602,13 @@
     var sorted = Store.bots.slice().sort(function (a, b) {
       return (a.builtin ? 1 : 0) - (b.builtin ? 1 : 0) || rankIdx[a.id] - rankIdx[b.id];
     });
-    var canDelete = Store.mode === 'local';
+    var latest = latestMine();
     var html = '';
     sorted.forEach(function (b) {
       var lines = b.code.split('\n').length;
       var preview = b.code.split('\n').slice(0, 3).join('\n');
       var mine = !b.builtin && Store.isMine(b.id);
-      var canEdit = b.builtin || mine || Store.mode !== 'remote';
+      var editable = !!latest && latest.id === b.id;   // 只有本次上传的模型可以编辑
       var total = Store.totalScore(b);
       html += '<article class="bot-card' + (b.builtin ? ' builtin' : (mine ? ' mine' : '')) + '">' +
         '<div class="bot-card-head">' +
@@ -1605,9 +1622,9 @@
         '<div class="bot-meta"><span>作者：' + esc(b.author) + '</span><span>' + lines + ' 行</span><span>' + b.wins + ' 胜 ' + b.draws + ' 平 ' + b.losses + ' 负</span></div>' +
         '<pre class="bot-preview">' + esc(preview) + '</pre>' +
         '<div class="bot-actions">' +
-          '<button class="btn tiny primary-line" data-act="add" data-id="' + esc(b.id) + '" type="button">加入对战</button>' +
-          (canEdit ? '<button class="btn tiny ghost" data-act="edit" data-id="' + esc(b.id) + '" type="button">弹窗编辑</button>' : '') +
-          (canDelete && !b.builtin ? '<button class="btn tiny danger-line" data-act="delete" data-id="' + esc(b.id) + '" type="button">删除</button>' : '') +
+          (editable
+            ? '<button class="btn tiny primary-line" data-act="edit" data-id="' + esc(b.id) + '" type="button" title="只有本次上传的模型可以编辑">编辑</button>'
+            : '<button class="btn tiny ghost" data-act="view" data-id="' + esc(b.id) + '" type="button" title="只读查看代码（不可修改）">查看代码</button>') +
         '</div>' +
       '</article>';
     });
@@ -1632,7 +1649,6 @@
         '<td class="col-num t-melee">' + fmtScore(b.meleeScore) + '</td>' +
         '<td class="col-num t-total">' + fmtScore(total) + '</td>' +
         '<td class="col-ops">' +
-          '<button class="btn tiny primary-line" data-act="add" data-id="' + esc(b.id) + '" type="button" title="加入右侧参战阵容（热身测试用）">加入热身</button>' +
           (canDelete ? '<button class="btn tiny ghost" data-act="del" data-id="' + esc(b.id) + '" type="button">删除</button>' : '') +
         '</td></tr>';
     });
@@ -1648,9 +1664,9 @@
     };
     var claim;
     if (onBoard) claim = '你的「' + onBoard.b.name + '」已上榜第 ' + onBoard.rank + ' 名（' + scoreNote(onBoard.b) + '）· 可继续上传新代码把它挤下去';
-    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（' + scoreNote(bestMine) + '）· 点顶部「开始天梯赛」：前 4 名 + 你的 AI 打单人赛单循环 + 5 场混战';
-    else claim = '粘贴你（或大模型）写的 think(state, memory) 代码，保存后点页面顶部「开始天梯赛」挑战前 4 名';
-    html += '<tr class="ladder-upload-row" title="点击上传你的 AI 代码">' +
+    else if (bestMine) claim = '你的「' + bestMine.name + '」当前第 ' + bestRank + ' 名（' + scoreNote(bestMine) + '）· 点顶部「开始天梯赛」：历史前 4 名 + 你的模型打单人赛单循环 + 5 场混战';
+    else claim = '粘贴你（或大模型）写的 think(state, memory) 代码，保存后它就是右侧第 5 名（唯一可编辑），点顶部「开始天梯赛」与前 4 名对战';
+    html += '<tr class="ladder-upload-row" title="点击上传你的 AI 模型（第 8 席）">' +
       '<td class="col-rank"><span class="rank r8">8</span></td>' +
       '<td><div class="t-name">上传你的 AI 代码 <span class="badge mine">挑战位</span></div><div class="t-sub">' + esc(claim) + '</div></td>' +
       '<td class="t-author">等你来战</td>' +
@@ -1663,26 +1679,21 @@
     if (isLadderLocked()) updateLadderProgress();
   }
 
-  /* ============================ 天梯赛（前 4 名 + 新建 AI；单人赛单循环 + 5 场混战，各 50%） ============================ */
+  /* ============================ 天梯赛（历史前 4 + 本次上传的模型：单人赛单循环 10 场 + 5 场混战，各占 50%） ============================ */
 
   var LADDER_MELEE_ROUNDS = 5;
 
-  /** 本轮 5 名参赛者：当前排名前 4 + 最近新建的机器人（已在前 4 或没有则按排名补足第 5 位） */
+  function r1(v) { return Math.round(v * 10) / 10; }
+
+  /** 本轮参赛名单 = 右侧参战名单（历史前 4 只读 + 本次上传可编辑；上传已进前 4 时第 5 位按排名补位） */
   function pickLadderField() {
-    var ranked = Store.sorted();
-    var field = ranked.slice(0, 4);
-    if (ranked.length <= 4) return field;
-    var mine = ranked.filter(function (b) {
-      return !b.builtin && Store.isMine(b.id) && field.indexOf(b) < 0;
-    }).sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
-    var fifth = mine[0] || null;
-    if (!fifth) {
-      for (var i = 4; i < ranked.length; i++) {
-        if (field.indexOf(ranked[i]) < 0) { fifth = ranked[i]; break; }
-      }
-    }
-    if (fifth) field.push(fifth);
-    return field;
+    buildRoster();
+    var out = [];
+    app.roster.forEach(function (r) {
+      var b = Store.get(r.botId);
+      if (b) out.push(b);
+    });
+    return out;
   }
 
   /** 赛程：先单人赛单循环（每对 1 场），再 5 场全员混战 */
@@ -1703,11 +1714,15 @@
     return games;
   }
 
-  /** 混战名次分：n 辆时第 1 名 n 分 … 最后 1 分；并列名次（名次判定完全一致）取所占名次的平均分 */
-  function meleePoints(state) {
+  /**
+   * 混战名次明细：n 辆时第 1 名 n 分 … 最后 1 分；
+   * 名次判定完全一致（hp / alive / kills / dmg 全同）视为并列，取所占名次的平均分。
+   * 返回与 state.tanks 下标对齐的 [{ rank: 起始名次(1 起), tie, pts }]
+   */
+  function meleePlacements(state) {
     var order = ranking(state);
     var n = order.length;
-    var pts = new Array(n);
+    var out = new Array(n);
     var keyOf = function (t) { return t.hp + '|' + (t.alive ? 1 : 0) + '|' + t.stats.kills + '|' + t.stats.dmg; };
     var i = 0;
     while (i < n) {
@@ -1717,10 +1732,15 @@
       var sum = 0;
       for (var q = i; q < j; q++) sum += n - q;
       var avg = sum / (j - i);
-      for (var q2 = i; q2 < j; q2++) pts[order[q2]] = avg;
+      for (var q2 = i; q2 < j; q2++) out[order[q2]] = { rank: i + 1, tie: (j - i) > 1, pts: avg };
       i = j;
     }
-    return pts;
+    return out;
+  }
+
+  /** 混战名次分（与 meleePlacements 的 pts 一致；保留供调试 / 测试） */
+  function meleePoints(state) {
+    return meleePlacements(state).map(function (p) { return p.pts; });
   }
 
   function updateLadderProgress(label) {
@@ -1762,9 +1782,101 @@
     }
   }
 
+  /**
+   * 组装本轮天梯赛各模型的具体成绩：单人赛胜-平-负 / 积分 / 得分、混战 5 场名次 / 名次分 / 得分、总分。
+   * 行按本轮总分降序（并列看单人赛得分、混战得分、名字）。
+   */
+  function buildLadderSummary(field, soloStats, meleeStats, soloTotal, meleeTotal, skipped, saved) {
+    var n = field.length;
+    var maxSolo = Math.max(1, n - 1);
+    var maxMelee = Math.max(1, meleeTotal * n);
+    var rows = field.map(function (b) {
+      var s = soloStats[b.id] || { w: 0, d: 0, l: 0, pts: 0 };
+      var m = meleeStats[b.id] || { ranks: [], pts: 0 };
+      var soloScore = r1(s.pts / maxSolo * 100);
+      var meleeScore = r1(m.pts / maxMelee * 100);
+      var total = Math.round(((soloScore + meleeScore) / 2) * 10) / 10;
+      return {
+        id: b.id, name: b.name, author: b.author || '匿名',
+        soloW: s.w, soloD: s.d, soloL: s.l, soloPts: r1(s.pts), soloScore: soloScore,
+        meleeRanks: m.ranks.slice(), meleePts: r1(m.pts), meleeScore: meleeScore, total: total
+      };
+    });
+    rows.sort(function (a, b) {
+      return (b.total - a.total) || (b.soloScore - a.soloScore) || (b.meleeScore - a.meleeScore) || a.name.localeCompare(b.name, 'zh');
+    });
+    rows.forEach(function (r, i) { r.pos = i + 1; });
+    return { at: Date.now(), n: n, soloTotal: soloTotal, meleeTotal: meleeTotal, skipped: skipped || 0, saved: !!saved, rows: rows };
+  }
+
+  function ladderResultHtml(summary) {
+    var maxSolo = Math.max(1, summary.n - 1);
+    var maxMelee = Math.max(1, summary.meleeTotal * summary.n);
+    var where = Store.mode === 'remote' ? '云端排行榜' : '排行榜';
+    var html = '<div class="lr-head">' +
+      '<div><h3>本轮天梯赛成绩 · ' + summary.n + ' 名模型</h3>' +
+      '<p>' + summary.soloTotal + ' 场单人赛单循环 + ' + summary.meleeTotal + ' 场混战 · 单人赛得分与混战得分各占 50%（总分 = 两科平均）' +
+        (summary.skipped ? ' · 跳过 ' + summary.skipped + ' 场（AI 无法编译）' : '') + '</p></div>' +
+      '<span class="badge' + (summary.saved ? ' mine' : '') + '">' + (summary.saved ? '已写入' + where : '未写入排行榜') + '</span>' +
+    '</div>';
+    html += '<div class="table-wrap"><table class="lr-table"><thead><tr>' +
+      '<th>本轮 #</th><th>模型</th><th class="col-num">单人赛<br>胜-平-负</th><th class="col-num">单人赛<br>积分 / 得分</th>' +
+      '<th>混战 ' + summary.meleeTotal + ' 场名次</th><th class="col-num">混战<br>名次分 / 得分</th><th class="col-num">总分</th>' +
+    '</tr></thead><tbody>';
+    summary.rows.forEach(function (r) {
+      html += '<tr' + (r.pos === 1 ? ' class="top1"' : '') + '>' +
+        '<td><span class="rank r' + Math.min(r.pos, 8) + '">' + r.pos + '</span></td>' +
+        '<td><div class="t-name">' + esc(r.name) + '</div><div class="t-sub">' + esc(r.author) + '</div></td>' +
+        '<td class="col-num">' + r.soloW + ' 胜 ' + r.soloD + ' 平 ' + r.soloL + ' 负</td>' +
+        '<td class="col-num"><span class="t-solo">' + r.soloScore.toFixed(1) + '</span><div class="t-sub">积分 ' + r.soloPts.toFixed(1) + ' / ' + maxSolo + '</div></td>' +
+        '<td class="lr-ranks">' + (r.meleeRanks.length ? esc(r.meleeRanks.join(' · ')) : '—') + '</td>' +
+        '<td class="col-num"><span class="t-melee">' + r.meleeScore.toFixed(1) + '</span><div class="t-sub">名次分 ' + r.meleePts.toFixed(1) + ' / ' + maxMelee + '</div></td>' +
+        '<td class="col-num t-total">' + r.total.toFixed(1) + '</td>' +
+      '</tr>';
+    });
+    return html + '</tbody></table></div>';
+  }
+
+  /** 天梯面板里保留的本轮成绩区（summary 为 null 时清空隐藏） */
+  function showLadderResult(summary) {
+    if (!summary) {
+      el.ladderResult.classList.add('hidden');
+      el.ladderResult.innerHTML = '';
+      return;
+    }
+    el.ladderResult.innerHTML = ladderResultHtml(summary);
+    el.ladderResult.classList.remove('hidden');
+  }
+
+  /** 天梯赛结束后的「本轮成绩」弹窗 */
+  function openLadderDone(summary, secs) {
+    if (!summary) return;
+    el.ladderDoneBody.innerHTML = ladderResultHtml(summary);
+    var d = new Date(summary.at);
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    el.ladderDoneSub.textContent = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' +
+      pad(d.getHours()) + ':' + pad(d.getMinutes()) + ' · 用时 ' + secs + ' 秒 · ' + summary.n + ' 名模型按本轮总分排名';
+    el.ladderDoneStatus.className = 'status ' + (summary.saved ? 'ok' : 'bad');
+    el.ladderDoneStatus.textContent = summary.saved
+      ? (Store.mode === 'remote' ? '✓ 成绩已写入云端排行榜，天梯榜已按总分重新排序' : '✓ 成绩已写入排行榜，天梯榜已按总分重新排序')
+      : '✗ 成绩未能写入排行榜（网络或服务器异常），请检查后重新开赛';
+    el.ladderDoneModal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeLadderDone() {
+    el.ladderDoneModal.classList.add('hidden');
+    if (el.editorModal.classList.contains('hidden') && el.replayModal.classList.contains('hidden')) document.body.style.overflow = '';
+  }
+
   async function startLadder() {
     if (isLadderLocked()) return;
     if (app.starting) return;
+    if (!latestMine()) {
+      toast('先上传你的 AI 模型（右侧第 5 名），再开始天梯赛', 'warn');
+      openModal(-1, { challenge: true });
+      return;
+    }
     if (app.running) pauseMatch();
     var field = pickLadderField();
     if (field.length < 2) { toast('代码库里至少需要 2 个 AI 才能开赛', 'warn'); return; }
@@ -1775,8 +1887,9 @@
     app.ladder = {
       active: true, stop: false, total: games.length, done: 0, current: 0,
       games: games, pairs: games, bots: field, soloTotal: soloTotal, meleeTotal: meleeTotal,
-      label: '', startedAt: Date.now(), prevSpeed: app.speed, result: null
+      label: '', startedAt: Date.now(), prevSpeed: app.speed, result: null, summary: null
     };
+    showLadderResult(null);
     setSpeed(8);
     setLadderUi(true);
     renderRoster();
@@ -1786,8 +1899,12 @@
     // 不滚动页面：开赛后保持当前视口，进度条在下方天梯面板里更新
 
     var n = field.length;
-    var soloPts = {}, meleePts = {};
-    field.forEach(function (b) { soloPts[b.id] = 0; meleePts[b.id] = 0; });
+    var soloPts = {}, meleePts = {}, soloStats = {}, meleeStats = {}, skipped = 0;
+    field.forEach(function (b) {
+      soloPts[b.id] = 0; meleePts[b.id] = 0;
+      soloStats[b.id] = { w: 0, d: 0, l: 0, pts: 0 };
+      meleeStats[b.id] = { ranks: [], pts: 0 };
+    });
     var completed = false;
     try {
       for (var k = 0; k < games.length; k++) {
@@ -1812,6 +1929,7 @@
           });
           if (!ok) {
             app._doneWaiters = [];
+            skipped++;
             pushLog('<span class="tag err">跳过</span>「' + esc(A.name) + '」或「' + esc(B.name) + '」无法运行，本场跳过');
             await sleep(120);
             continue;
@@ -1821,6 +1939,11 @@
           var scoreA = w === 0 ? 1 : (w === 1 ? 0 : 0.5);
           soloPts[A.id] += scoreA;
           soloPts[B.id] += 1 - scoreA;
+          soloStats[A.id].pts += scoreA;
+          soloStats[B.id].pts += 1 - scoreA;
+          if (scoreA === 1) { soloStats[A.id].w++; soloStats[B.id].l++; }
+          else if (scoreA === 0) { soloStats[B.id].w++; soloStats[A.id].l++; }
+          else { soloStats[A.id].d++; soloStats[B.id].d++; }
           try {
             await Store.reportMatch(A.id, B.id, scoreA);
           } catch (err) {
@@ -1837,13 +1960,19 @@
           });
           if (!ok) {
             app._doneWaiters = [];
+            skipped++;
             pushLog('<span class="tag err">跳过</span>混战无法运行，本场跳过');
             await sleep(120);
             continue;
           }
           info = await new Promise(function (resolve) { app._doneWaiters.push(resolve); });
-          var mpts = meleePoints(info.state);
-          field.forEach(function (b, i) { meleePts[b.id] += mpts[i] || 0; });
+          var pl = meleePlacements(info.state);
+          field.forEach(function (b, i) {
+            var p = pl[i] || { rank: i + 1, tie: false, pts: 0 };
+            meleePts[b.id] += p.pts;
+            meleeStats[b.id].pts += p.pts;
+            meleeStats[b.id].ranks.push(String(p.rank) + (p.tie ? '=' : ''));
+          });
         }
         app.ladder.done = k + 1;
         renderLibrary();
@@ -1851,7 +1980,13 @@
       }
       completed = !app.ladder.stop && app.ladder.done >= games.length;
     } finally {
-      if (completed) await commitLadderScores(field, soloPts, meleePts, n);
+      if (completed) {
+        await commitLadderScores(field, soloPts, meleePts, n);
+        var saved = !!app.ladder.result;
+        var summary = buildLadderSummary(field, soloStats, meleeStats, soloTotal, meleeTotal, skipped, saved);
+        app.ladder.summary = summary;
+        app.lastLadderSummary = summary;
+      }
       finishLadder(completed);
     }
   }
@@ -1869,8 +2004,15 @@
     renderLibrary();
     hideOverlay();
     var secs = Math.round((Date.now() - lad.startedAt) / 1000);
-    if (completed && lad.result) {
-      toast('天梯赛完成：' + lad.bots.length + ' 名参赛者的单人赛 / 混战得分已更新，用时 ' + secs + ' 秒');
+    if (completed && lad.summary) {
+      showLadderResult(lad.summary);
+      lad.summary.rows.forEach(function (r) {
+        pushLog('<span class="tag result">天梯 #' + r.pos + '</span><b>' + esc(r.name) + '</b> · 单人赛 ' + r.soloW + '胜' + r.soloD + '平' + r.soloL + '负 ' +
+          r.soloScore.toFixed(1) + ' · 混战名次 ' + (r.meleeRanks.length ? r.meleeRanks.join('/') : '—') + ' ' + r.meleeScore.toFixed(1) +
+          ' · 总分 <b>' + r.total.toFixed(1) + '</b>');
+      });
+      toast('天梯赛完成：' + lad.bots.length + ' 名模型的成绩已更新，用时 ' + secs + ' 秒');
+      openLadderDone(lad.summary, secs);
     } else {
       toast('天梯赛已停止（' + lad.done + ' / ' + lad.total + ' 场），本轮成绩未计入天梯', 'warn');
     }

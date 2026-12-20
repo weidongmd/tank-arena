@@ -47,10 +47,11 @@
         else { b = v; sc = ''; }
       }
     } catch (e2) { /* ignore */ }
-    b = String(b || '').trim();
-    if (!b) b = 'api/';
+    var rawBase = String(b || '').trim();
+    var explicit = !!rawBase;   // 是否显式配置了云端地址（meta / window / ?api=）→ 连接失败时可提示「重连云端」
+    b = rawBase || 'api/';
     if (b.charAt(b.length - 1) !== '/') b += '/';
-    return { base: b, sharecode: String(sc || '').trim() };
+    return { base: b, sharecode: String(sc || '').trim(), explicit: explicit };
   }
 
   var API_CFG = resolveApiConfig();
@@ -192,13 +193,15 @@
     });
   }
 
+  var REMOTE_TIMEOUT = 6000;   // 云端托管后端偶发冷启动 / 网络抖动，探测超时放宽到 6 秒（太短会误判成本地模式 → 上传/天梯成绩只落 localStorage）
+
   function detectRemote() {
     if (forceLocal()) return Promise.resolve(null);
     if (typeof fetch !== 'function' || !global.location || global.location.protocol === 'file:') return Promise.resolve(null);
     return new Promise(function (resolve) {
       var done = false;
       var finish = function (val) { if (!done) { done = true; clearTimeout(timer); resolve(val); } };
-      var timer = setTimeout(function () { finish(null); }, 1800);
+      var timer = setTimeout(function () { finish(null); }, REMOTE_TIMEOUT);
       fetch(apiUrl('state'), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
         .then(function (res) {
           var ct = (res.headers.get('content-type') || '').toLowerCase();
@@ -263,6 +266,22 @@
         }
         Store.ready = true;
         return Store;
+      });
+    },
+
+    /** 是否显式配置了云端后端：连接失败降级为本地模式后，界面据此提供「点此重连云端」 */
+    canRetryRemote: function () {
+      return !forceLocal() && Store.mode !== 'remote' && !!API_CFG.explicit;
+    },
+
+    /** 本地模式下重新探测云端后端；连上后切到 remote 并拉回共享代码库，返回是否成功 */
+    retryRemote: function () {
+      if (Store.mode === 'remote') return Promise.resolve(true);
+      return detectRemote().then(function (data) {
+        if (!data) return false;
+        Store.mode = 'remote';
+        Store.bots = data.bots.map(sanitizeBot).filter(Boolean);
+        return true;
       });
     },
 

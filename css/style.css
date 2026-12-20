@@ -155,6 +155,9 @@ code, pre { font-family: var(--mono); }
 .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; box-shadow: 0 0 9px #34d399; }
 .pill.remote { color: #bae6fd; border-color: rgba(56, 189, 248, 0.42); }
 .pill.remote .pill-dot { background: #38bdf8; box-shadow: 0 0 9px #38bdf8; }
+.pill.retry { cursor: pointer; color: #fde68a; border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.08); }
+.pill.retry .pill-dot { background: #fbbf24; box-shadow: 0 0 9px #fbbf24; }
+.pill.retry:hover { background: rgba(251, 191, 36, 0.16); }
 
 /* 主战区：左侧大战场 + 右侧参战阵容栏 */
 .workspace {
@@ -548,6 +551,52 @@ canvas#stage { display: block; width: 100%; height: auto; aspect-ratio: 1000 / 7
 .roster-meta .st-wait { color: var(--dim); }
 .roster-ops { display: flex; flex-direction: column; gap: 5px; flex: none; }
 .roster-ops .btn { padding: 4px 9px; font-size: 11.5px; border-radius: 7px; }
+.roster-title { flex-wrap: wrap; row-gap: 3px; }
+.roster-title .badge { flex: none; }
+.roster-item.mine {
+  border-color: rgba(34, 211, 238, 0.38);
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.09), rgba(8, 14, 28, 0.8) 64%);
+}
+.roster-lock {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(148, 163, 184, 0.07);
+  color: var(--dim);
+  font-size: 10.5px;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+}
+.roster-slot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 10px;
+  border-radius: 11px;
+  border: 1px dashed rgba(34, 211, 238, 0.48);
+  background: rgba(34, 211, 238, 0.045);
+  color: #bae6fd;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.roster-slot:hover { background: rgba(34, 211, 238, 0.11); border-color: rgba(34, 211, 238, 0.85); }
+.roster-slot:disabled { opacity: 0.5; cursor: not-allowed; }
+.roster-slot-plus {
+  flex: none;
+  width: 28px; height: 28px;
+  border-radius: 8px;
+  display: grid; place-items: center;
+  font-size: 18px; font-weight: 700; line-height: 1;
+  background: rgba(34, 211, 238, 0.15);
+  color: #67e8f9;
+}
+.roster-slot-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.roster-slot-text b { font-size: 13px; color: #e0f2fe; }
+.roster-slot-text small { font-size: 11px; line-height: 1.5; color: var(--muted); }
 
 .roster-foot { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
 #btnAddTank { width: 100%; padding: 9px 12px; }
@@ -780,6 +829,34 @@ canvas#stage { display: block; width: 100%; height: auto; aspect-ratio: 1000 / 7
 .ladder-progress .bar { flex: 1 1 180px; height: 8px; border-radius: 6px; background: rgba(6, 10, 21, 0.9); border: 1px solid rgba(167, 139, 250, 0.25); overflow: hidden; }
 .ladder-progress .bar i { display: block; height: 100%; width: 0%; border-radius: 5px; background: linear-gradient(90deg, #7c3aed, #22d3ee); box-shadow: 0 0 14px rgba(124, 58, 237, 0.65); transition: width 0.3s ease; }
 #ladderText { flex: 0 1 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 11.5px; }
+
+/* 本轮天梯赛成绩（面板 + 结算弹窗共用） */
+.ladder-result {
+  margin-bottom: 12px;
+  padding: 12px 14px 4px;
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.07), rgba(8, 14, 28, 0.55) 70%);
+}
+.lr-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.lr-head h3 { margin: 0 0 3px; font-size: 14.5px; font-weight: 800; color: #fef3c7; letter-spacing: 0.02em; }
+.lr-head p { margin: 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); }
+.lr-table { width: 100%; min-width: 860px; border-collapse: collapse; font-size: 12.5px; }
+.lr-table thead th {
+  padding: 7px 10px; text-align: left; white-space: nowrap;
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--dim);
+  border-bottom: 1px solid var(--line); background: rgba(6, 11, 23, 0.55);
+}
+.lr-table thead th.col-num { text-align: right; }
+.lr-table td { padding: 8px 10px; border-bottom: 1px solid rgba(96, 165, 250, 0.07); vertical-align: middle; }
+.lr-table tbody tr:last-child td { border-bottom: 0; }
+.lr-table tbody tr.top1 { background: linear-gradient(90deg, rgba(251, 191, 36, 0.09), transparent 62%); }
+.lr-table .t-sub { margin-top: 1px; font-size: 11px; color: var(--dim); }
+.lr-ranks { font-family: var(--mono); font-size: 12px; color: #e2e8f0; white-space: nowrap; letter-spacing: 0.02em; }
+.ladder-done-card { width: min(1000px, 100%); height: auto; max-height: 88vh; }
+.ladder-done-card .modal-body { overflow: hidden; }
+.ladder-done-scroll { overflow: auto; flex: 1 1 auto; min-height: 0; }
+.ladder-done-scroll .ladder-result { margin: 0; border: 0; background: transparent; padding: 0 0 4px; }
 
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: rgba(5, 9, 19, 0.55); }
 

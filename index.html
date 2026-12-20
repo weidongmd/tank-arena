@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>TANK ARENA · AI 编程坦克大战 · 多车混战</title>
-<meta name="description" content="让每个 AI 写一辆坦克，然后看它们互相拆家：在弹窗里贴入坦克 AI 代码，2–8 辆坦克同场自由混战，旧的 1v1 代码不用改就能上场。">
+<meta name="description" content="让每个 AI 写一辆坦克，然后看它们互相拆家：历史排行前 4 名 + 本次上传的模型，打 10 场单人赛单循环 + 5 场混战，各占 50%，榜单按总分排序；旧的 1v1 代码不用改就能上场。">
 <!-- 共享后端（跨域调用 server.js；留空 = 同源 api/）。WorkBuddy 托管后端要求带 sharecode -->
 <meta name="tank-api-base" content="https://tank-arena-16418.app.workbuddy.host/api/">
 <meta name="tank-api-sharecode" content="7IW5WGPLRM">
@@ -23,18 +23,18 @@
       </div>
       <div class="brand-text">
         <h1>TANK <span>ARENA</span></h1>
-        <p>AI 编程坦克大战 · 2–8 辆混战热身，天梯赛单人赛 + 混战各占 50%</p>
+        <p>AI 编程坦克大战 · 历史前 4 + 本次上传的模型 · 天梯赛单人赛 + 混战各占 50%</p>
       </div>
     </div>
     <div class="top-center" aria-label="天梯赛入口">
-      <button class="btn primary ladder-cta" id="btnLadder" type="button" title="前 4 名 + 你新建的坦克：单人赛单循环 + 5 场混战，各占 50%（页面最上方中间）">
+      <button class="btn primary ladder-cta" id="btnLadder" type="button" title="历史排行前 4 名 + 本次上传的模型：单人赛单循环 + 5 场混战，各占 50%（页面最上方中间）">
         <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>开始天梯赛</span>
       </button>
       <button class="btn danger-line ladder-cta hidden" id="btnLadderStop" type="button">停止天梯赛</button>
     </div>
     <div class="top-actions">
       <span class="pill" id="modePill" title="数据存储位置"><i class="pill-dot"></i><span id="modeText">本地模式</span></span>
-      <button class="btn ghost small" id="btnQuick" type="button" title="用当前阵容打一场不计积分的练习赛">热身测试</button>
+      <button class="btn ghost small" id="btnQuick" type="button" title="用当前参战模型（历史前 4 + 本次上传的模型）打一场不计积分的热身赛">热身测试</button>
       <button class="btn ghost small" data-tab="ladder" type="button">天梯排行</button>
       <button class="btn ghost small" data-tab="docs" type="button">API 文档</button>
     </div>
@@ -93,22 +93,18 @@
       <div class="log" id="log" aria-live="polite"></div>
     </section>
 
-    <!-- 参战阵容侧栏 -->
+    <!-- 参战模型：历史前 4 只读 + 本次上传的模型可编辑 -->
     <aside class="roster-card" id="rosterCard">
       <div class="roster-head">
         <div class="roster-head-top">
-          <h2>参战阵容 <span class="count-badge" id="rosterCount">0 / 8</span></h2>
-          <span class="roster-tip">2–8 辆 · 热身测试</span>
+          <h2>参战模型 <span class="count-badge" id="rosterCount">0 / 5</span></h2>
+          <span class="roster-tip">前 4 只读 + 本次上传</span>
         </div>
-        <p class="roster-desc">所有坦克同场混战、各自为战，活到最后即胜（右上角「热身测试」用这套阵容开练，不计天梯分）。点「编辑」在弹窗里改代码或名字；旧版 1v1 的 AI 代码无需修改即可直接上场。</p>
+        <p class="roster-desc">这里只列<b>历史排行前 4 名</b>（只读锁定，不可修改）和<b>本次上传的模型</b>（唯一可以编辑的）。点顶部「开始天梯赛」：这 5 名先打 <b>10 场单人赛单循环</b>，再打 <b>5 场混战</b>，单人赛与混战各占 50%；赛后弹出本轮每个模型的具体成绩。页面上方「开始对战」只是同一套模型的热身混战，不计分。</p>
       </div>
       <div class="roster-list" id="rosterList"></div>
       <div class="roster-foot">
-        <button class="btn primary-line" id="btnAddTank" type="button">＋ 添加坦克（弹窗写代码）</button>
-        <label class="roster-lib">
-          <span>从代码库快速添加</span>
-          <select id="addFromLib" class="select"></select>
-        </label>
+        <button class="btn primary-line" id="btnAddTank" type="button">上传我的 AI 模型（弹窗贴代码）</button>
       </div>
     </aside>
   </main>
@@ -129,7 +125,7 @@
       <div class="pane-head">
         <div>
           <h3>天梯排行榜 <span class="count-badge">TOP 7 + 第 8 席</span></h3>
-          <p class="muted">在线版固定展示天梯前 7 名，第 8 个位置留给你上传新代码踢馆。<b>云端联机</b>时所有访客共享同一份代码库与天梯成绩，榜单约每 8 秒自动同步。点第 8 行上传 AI（或在右侧「添加坦克」）→ 新坦克默认入库；点页面最上方中间的「开始天梯赛」：当前<b>前 4 名 + 你新建的坦克</b>共 5 名，先打<b>单人赛单循环</b>（每对 1 场，共 10 场），再打 <b>5 场 5 车混战</b>。单人赛得分（胜 1 / 平 0.5，满分 100）与混战得分（每场按名次 5/4/3/2/1，5 场满分 100）<b>各占 50%</b> 合成总分，榜单按总分排序。右侧的 2–8 辆混战属于「热身测试」，不计分。</p>
+          <p class="muted">在线版固定展示天梯前 7 名，第 8 个位置留给你上传新代码。<b>云端联机</b>时所有访客共享同一份代码库与天梯成绩，榜单约每 8 秒自动同步。点第 8 行或右侧「上传我的 AI 模型」→ 你的模型存入代码库（云端联机时写入云端），成为右侧<b>唯一可以编辑</b>的模型；右侧其余 4 个是<b>历史排行前 4 名（只读锁定）</b>。点页面最上方中间的「开始天梯赛」：这 <b>5 名</b>先打<b>单人赛单循环</b>（每对 1 场，共 10 场），再打 <b>5 场 5 车混战</b>。单人赛得分（胜 1 / 平 0.5，满分 100）与混战得分（每场按名次 5/4/3/2/1，5 场满分 100）<b>各占 50%</b> 合成总分，榜单按总分排序；<b>赛后弹出本轮每个模型的具体成绩</b>（胜平负、混战各场名次、两科得分与总分），并在本面板保留一份。</p>
         </div>
         <div class="pane-actions">
           <button class="btn ghost small" id="btnRefresh" type="button">刷新</button>
@@ -141,6 +137,7 @@
         <div class="bar"><i id="ladderBar"></i></div>
         <span id="ladderText">准备中…</span>
       </div>
+      <div class="ladder-result hidden" id="ladderResult"></div>
       <div class="table-wrap">
         <table class="ladder-table">
           <thead>
@@ -164,7 +161,7 @@
       <div class="pane-head">
         <div>
           <h3>代码库 <span class="count-badge" id="libCount">0</span></h3>
-          <p class="muted">内置示例与你保存的 AI 都在这里；云端联机时这里展示所有访客提交的 AI。点「加入对战」把它放进右侧参战阵容（最多 8 辆）。天梯赛 = 当前前 4 名 + 你新建的坦克（共 5 名，单人赛单循环 + 5 场混战，各占 50%）。</p>
+          <p class="muted">内置示例与所有访客上传的 AI 都在这里；<b>只有本次上传的模型可以「编辑」</b>，其它模型（含历史前 4）只能「查看代码」。上传 / 编辑后模型会自动进入右侧参战名单：历史前 4 名只读 + 你的模型可编辑。天梯赛 = 这 5 名，单人赛单循环 10 场 + 5 场混战，各占 50%。</p>
         </div>
       </div>
       <div class="library-grid" id="libraryGrid"></div>
@@ -283,7 +280,7 @@
             <li>运行时报错：本帧按「不动」处理，累计 <b>30 次</b>判负；返回 Promise 也算报错。</li>
             <li><code>console.log / info / warn / error</code> 实时显示在战报区，每个 AI 每秒最多 20 条。</li>
             <li>入口写法均支持：<code>function think(state, memory)</code>、<code>const think = (state, memory) =&gt;</code>、<code>function strategy</code>、<code>module.exports = think</code>、整段单个函数表达式。</li>
-            <li><b>内置 7 个系统 AI</b>（战术家·智谋 / 铁壁·哨兵 / 狙击手·预判 / 猎手·截击 / 幽灵·绕后 / 莽夫·冲锋 / 摇摆舞者）全部会用上面的「走向预判 + 弹道遮挡」，也是天梯榜的 7 个种子；源码可在代码库「弹窗编辑」里直接阅读改写。</li>
+            <li><b>内置 7 个系统 AI</b>（战术家·智谋 / 铁壁·哨兵 / 狙击手·预判 / 猎手·截击 / 幽灵·绕后 / 莽夫·冲锋 / 摇摆舞者）全部会用上面的「走向预判 + 弹道遮挡」，也是天梯榜的 7 个种子；源码可在代码库「查看代码」里只读查看（前 4 名不可修改），只有本次上传的模型可以「编辑」。</li>
           </ul>
         </div>
       </div>
@@ -295,9 +292,9 @@
         <div class="doc-block">
           <h3>操作</h3>
           <ul class="tips">
-            <li><b>改 / 加坦克</b>：右侧参战阵容点卡片「编辑」打开弹窗；「＋ 添加坦克」新增（可粘贴代码、从代码库或示例载入、上传 <code>.js</code>），场上 2–8 辆。</li>
-            <li><b>热身测试</b>：点「开始对战」或按空格（右上角「热身测试」也会回到战场直接开练）——用当前 2–8 辆阵容打一场<b>不计分</b>的自由混战；支持暂停与 1x / 2x / 4x / 8x 速度，可切 4 张地图。</li>
-            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」：参赛 = <b>当前排名前 4 名 + 你新建的坦克</b>（共 5 名；若新建坦克已在前 4，则按排名补足第 5 名），开赛时页面不跳动。先打<b>单人赛单循环</b>（5 名两两 1 场，共 10 场），再打 <b>5 场混战</b>（5 辆同场）——单人赛得分与混战得分<b>各占 50%</b> 合成总分，榜单按总分排序。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>：点第 8 行上传，或在右侧「＋ 添加坦克 / 应用上场」，新坦克默认入库并进入天梯候选（初始无成绩，第 8 席等你点开赛）→ 开天梯赛 → 总分进前 7 就上榜，被挤下的第 7 名回到代码库等你再打回来。云端联机时所有访客的赛果记在同一张榜上，约每 8 秒自动同步。</li>
+            <li><b>上传 / 编辑模型</b>：页面<b>右侧</b>只列<b>历史排行前 4 名</b>（只读锁定，没有编辑 / 移除按钮）和<b>本次上传的模型</b>（唯一可以「编辑」的）。点右侧底部「上传我的 AI 模型」、天梯榜第 8 行或弹窗贴代码：保存后立即入库（云端联机时写入云端，所有访客可见），并作为第 5 名出战。再次上传会替换「本次上传」的位置，旧的仍留在代码库。代码库面板里，只有你的模型有「编辑」，其它模型只能「查看代码」（只读弹窗，不能改也不能直接上场）。</li>
+            <li><b>开始对战（热身）</b>：点战场下方「开始对战」、按空格或右上角「热身测试」——用右侧这套模型（历史前 4 + 本次上传）打一场<b>不计分</b>的自由混战；支持暂停与 1x / 2x / 4x / 8x 速度，可切 4 张地图。页面载入后<b>不会自动开战</b>，准备好再点。</li>
+            <li><b>天梯赛</b>：点<b>页面最上方中间</b>的「开始天梯赛」（需先上传你的模型；未上传时会直接弹出上传弹窗）：参赛 = <b>历史排行前 4 名 + 本次上传的模型</b>（共 5 名；若你的模型已进前 4，则按排名补足第 5 名），开赛时页面不跳动。先打<b>单人赛单循环</b>（5 名两两 1 场，共 10 场），再打 <b>5 场混战</b>（5 辆同场）——单人赛得分与混战得分<b>各占 50%</b> 合成总分，榜单按总分排序。<b>赛后弹出「本轮天梯赛成绩」</b>：逐个模型列出单人赛胜-平-负、单人赛得分、混战 5 场名次、混战名次分、混战得分与总分，并在天梯面板保留一份；中途停止则本轮作废、不写入榜单。天梯榜固定展示前 7 名，<b>第 8 个位置留给你上传新代码</b>；云端联机时所有访客的赛果记在同一张榜上，约每 8 秒自动同步。</li>
             <li><b>上场回顾</b>：每场结束自动保存最近 6 场（热身测试 + 天梯赛都录）；点战场控制栏「上场回顾」或结算面板「回看本场」重放，可拖进度条、切速度、导出回放 JSON。</li>
           </ul>
         </div>
@@ -318,13 +315,13 @@
             <table class="doc-table">
               <tbody>
                 <tr><td>场地</td><td>1000 × 700 px，逻辑步长 1/60 秒（固定 60Hz）</td></tr>
-                <tr><td>参战数量</td><td>2–8 辆坦克混战（默认阵容 4 辆，可在右侧阵容栏增删、弹窗改代码）</td></tr>
+                <tr><td>参战模型</td><td>右侧固定为「历史排行前 4 名（只读，不可修改）+ 本次上传的模型（唯一可编辑）」，共 5 名；热身混战也用这 5 名（未上传时 4 名）。首页载入不自动开战</td></tr>
                 <tr><td>生命 / 伤害</td><td>每辆 100 HP；单发 20 伤害（命中 5 发击毁）</td></tr>
                 <tr><td>机动</td><td>前进 175 px/s，倒车 105 px/s，转向 2.7 rad/s，碰撞半径 17 px；前进⇄倒车换向需先停 0.2 秒缓冲（缓冲中可转向、开火）</td></tr>
                 <tr><td>碰撞</td><td>整步判定：车身整体能进才移动；斜着顶到掩体 / 其他坦克会停住（不会沿墙滑行），平行贴墙可正常行驶</td></tr>
                 <tr><td>火力</td><td>开火冷却 0.6 秒，子弹 640 px/s、存活 2.2 秒、碰撞半径 4 px；自己的子弹不会伤到自己</td></tr>
                 <tr><td>单局时长</td><td>45 秒</td></tr>
-                <tr><td>天梯赛制</td><td>参赛 5 名 = 当前前 4 名 + 你新建的坦克（已在前 4 或没有时按排名补足第 5 名）。① 单人赛单循环：每对 1 场，共 10 场，胜 1 / 平 0.5 / 负 0，得分 = 积分 / 4 × 100（同时按 K=32 结算 ELO）；② 混战 5 场：5 辆同场，每场按名次给分（第 1 名 5 分 … 第 5 名 1 分，并列取平均），得分 = 总分 / 25 × 100；总分 = 单人赛得分 × 50% + 混战得分 × 50%，榜单按总分排序（并列看 ELO）。两科都没成绩的 AI 记为「未赛」排最后；在线版榜单固定显示 TOP 7 + 第 8 上传位；热身测试（多车混战）不计分</td></tr>
+                <tr><td>天梯赛制</td><td>需先上传你的模型；参赛 5 名 = 历史排行前 4 名（只读）+ 本次上传的模型（可编辑；若它已进前 4，则按排名补足第 5 名）。① 单人赛单循环：每对 1 场，共 10 场，胜 1 / 平 0.5 / 负 0，得分 = 积分 / 4 × 100（同时按 K=32 结算 ELO）；② 混战 5 场：5 辆同场，每场按名次给分（第 1 名 5 分 … 第 5 名 1 分，并列取平均），得分 = 总分 / 25 × 100；总分 = 单人赛得分 × 50% + 混战得分 × 50%，榜单按总分排序（并列看 ELO）。两科都没成绩的 AI 记为「未赛」排最后。赛完弹出本轮各模型具体成绩（单人赛胜-平-负、混战 5 场名次、两科得分与总分），中途停止不写入；在线版榜单固定显示 TOP 7 + 第 8 上传位；热身测试不计分</td></tr>
               </tbody>
             </table>
           </div>
@@ -333,7 +330,7 @@
           <h3>两种运行模式</h3>
           <ul class="tips">
             <li><b>在线版 · 云端联机（共享实时天梯）</b>：GitHub Pages 上的在线版会把请求发到托管的共享后端（<code>server.js</code>）：代码库、天梯得分与 ELO 存在同一份 <code>state.json</code>，<b>所有访客看到同一张天梯榜</b>，每场天梯赛的赛果实时写回、榜单约每 8 秒自动同步；你上传的 AI 会出现在所有人的代码库里（浏览器记住哪些是「我的」）。右上角胶囊显示「云端联机」。URL 加 <code>?local=1</code> 可强制本地模式。</li>
-            <li><b>本地模式</b>（直接双击打开 / 任意静态空间 / 加 <code>?local=1</code>）：代码库、ELO 与当前参战阵容都只保存在你自己浏览器的 localStorage，可导出 / 导入 JSON。</li>
+            <li><b>本地模式</b>（直接双击打开 / 任意静态空间 / 加 <code>?local=1</code>）：代码库、ELO 与天梯得分都只保存在你自己浏览器的 localStorage，可导出 / 导入 JSON；右侧「本次上传的模型」同样只记在本机，不会出现在云端共享天梯。</li>
             <li><b>自建云端</b>（运行 <code>node server.js</code> 后访问站点）：同源调用 <code>/api/*</code>，数据落在你的 <code>data/state.json</code>；可通过 <code>ALLOW_ORIGIN</code> 控制跨域来源、<code>DATA_FILE</code> 指定数据文件、<code>ADMIN_TOKEN</code> 开启删除接口。</li>
           </ul>
         </div>
@@ -357,7 +354,7 @@
   </section>
 
   <footer class="footer">
-    <span>TANK ARENA · 2–8 辆坦克混战 · 引擎 60Hz 确定性步长 · AI 在独立 Worker 中运行</span>
+    <span>TANK ARENA · 历史前 4 + 本次上传的模型 · 引擎 60Hz 确定性步长 · AI 在独立 Worker 中运行</span>
     <span class="sep">/</span>
     <span>写代码，让钢铁洪流替你说话</span>
   </footer>
@@ -372,7 +369,7 @@
         <span class="modal-dot" id="modalDot"></span>
         <div class="modal-title-text">
           <h2 id="modalTitle">编辑坦克</h2>
-          <p id="modalSub">参战阵容 1 号位</p>
+          <p id="modalSub">参战模型 1 号位</p>
         </div>
       </div>
       <button class="icon-btn" id="modalClose" type="button" aria-label="关闭弹窗">✕</button>
@@ -382,8 +379,8 @@
         <label class="field grow"><span>坦克名</span><input id="modalName" type="text" maxlength="16" value="新坦克" autocomplete="off" spellcheck="false"></label>
         <label class="field grow"><span>作者 / AI 模型</span><input id="modalAuthor" type="text" maxlength="20" value="" placeholder="GPT / Claude / DeepSeek…" autocomplete="off" spellcheck="false"></label>
       </div>
-      <div class="toolbar">
-        <select id="modalPreset" class="select" title="载入示例或代码库里的 AI"><option value="">载入示例 / 代码库 AI…</option></select>
+      <div class="toolbar" id="modalToolbar">
+        <select id="modalPreset" class="select" title="载入你的模型或内置示例作为起点"><option value="">载入示例 / 代码库 AI…</option></select>
         <label class="btn small ghost file-btn" title="上传本地 .js 文件（支持 AI 直接产出的带 ``` 的代码）">上传 .js<input type="file" id="modalFile" accept=".js,.txt,.md,.ts" hidden></label>
         <button class="btn small ghost" id="modalClear" type="button">清空</button>
         <code class="sig">think(state, memory)</code>
@@ -397,14 +394,39 @@
         <span class="muted" id="modalCount">0 行</span>
         <span class="foot-grow"></span>
         <button class="btn ghost" id="modalCancel" type="button">取消</button>
-        <button class="btn ghost" id="modalSave" type="button" title="存入代码库，天梯赛即可让它出战（前 4 + 你的 AI）">保存到代码库</button>
-        <button class="btn primary" id="modalApply" type="button">应用上场</button>
+        <button class="btn ghost" id="modalSave" type="button" title="存入代码库（云端联机时写入云端共享库），天梯赛即可让它出战">保存到代码库</button>
+        <button class="btn primary" id="modalApply" type="button" title="保存并作为本次上传的模型上场（历史前 4 + 你的模型）">应用上场</button>
       </div>
     </div>
   </div>
 </div>
 
 <div class="toast" id="toast" role="status"></div>
+
+<!-- ============================ 天梯赛本轮成绩弹窗 ============================ -->
+<div class="modal hidden" id="ladderDoneModal" role="dialog" aria-modal="true" aria-labelledby="ladderDoneTitle">
+  <div class="modal-backdrop" id="ladderDoneBackdrop"></div>
+  <div class="modal-card ladder-done-card">
+    <header class="modal-head">
+      <div class="modal-title">
+        <span class="modal-dot" style="--tc:#fbbf24"></span>
+        <div class="modal-title-text">
+          <h2 id="ladderDoneTitle">天梯赛 · 本轮成绩</h2>
+          <p id="ladderDoneSub">—</p>
+        </div>
+      </div>
+      <button class="icon-btn" id="ladderDoneClose" type="button" aria-label="关闭本轮成绩">✕</button>
+    </header>
+    <div class="modal-body ladder-done-body">
+      <div class="ladder-done-scroll" id="ladderDoneBody"></div>
+      <div class="modal-foot">
+        <span class="status" id="ladderDoneStatus"></span>
+        <span class="foot-grow"></span>
+        <button class="btn primary" id="ladderDoneOk" type="button">知道了</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- ============================ 对战回顾弹窗 ============================ -->
 <div class="modal hidden" id="replayModal" role="dialog" aria-modal="true" aria-labelledby="replayTitle">
